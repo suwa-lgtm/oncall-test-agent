@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Infra Investigator</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    margin: 0; display: flex; height: 100vh; background: #0e0f13; color: #e6e6ea;
+  }
+  aside {
+    width: 260px; border-right: 1px solid #26262e; padding: 12px; overflow-y: auto; flex-shrink: 0;
+  }
+  aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8a8a99; margin: 4px 0 12px; }
+  .hist-item {
+    padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; margin-bottom: 4px;
+    color: #c7c7d1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .hist-item:hover, .hist-item.active { background: #1c1c24; }
+  main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  header { padding: 16px 24px; border-bottom: 1px solid #26262e; }
+  header h1 { font-size: 16px; margin: 0 0 2px; }
+  header p { margin: 0; font-size: 12.5px; color: #8a8a99; }
+  #transcript { flex: 1; overflow-y: auto; padding: 20px 24px; }
+  .msg { max-width: 780px; margin: 0 auto 14px; }
+  .msg .role { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: #6f6f80; margin-bottom: 4px; }
+  .msg.user .bubble { background: #1e2a4a; }
+  .msg.tool-call .bubble { background: #1a1f16; border: 1px solid #34401f; font-family: ui-monospace, monospace; font-size: 12.5px; }
+  .msg.tool-result .bubble { background: #14171c; border: 1px solid #262b33; font-family: ui-monospace, monospace; font-size: 12px; white-space: pre-wrap; max-height: 260px; overflow-y: auto; }
+  .msg.assistant .bubble { background: #1c1c24; }
+  .bubble { padding: 10px 14px; border-radius: 10px; line-height: 1.5; font-size: 14px; white-space: pre-wrap; word-break: break-word; }
+  .findings { max-width: 780px; margin: 8px auto 20px; padding: 16px 18px; border-radius: 12px; background: #10241a; border: 1px solid #1f4a34; }
+  .findings h3 { margin: 0 0 8px; font-size: 14px; }
+  .finding-item { margin-bottom: 10px; padding-left: 10px; border-left: 2px solid #2f7a54; }
+  .finding-item .title { font-weight: 600; font-size: 13.5px; }
+  .finding-item .meta { font-size: 11.5px; color: #8fb8a4; margin: 2px 0 4px; }
+  .finding-item .evidence { font-size: 13px; color: #cfe8db; }
+  .status-pill { display: inline-block; font-size: 11px; padding: 2px 8px; border-radius: 999px; margin-left: 8px; vertical-align: middle; }
+  .status-running { background: #3a2f0f; color: #e8c766; }
+  .status-done { background: #10241a; color: #6fd39a; }
+  .status-error { background: #3a1414; color: #f28b8b; }
+  footer { padding: 16px 24px; border-top: 1px solid #26262e; }
+  form { max-width: 780px; margin: 0 auto; display: flex; gap: 8px; }
+  textarea {
+    flex: 1; resize: none; background: #16171d; border: 1px solid #2a2b34; color: #e6e6ea;
+    border-radius: 10px; padding: 10px 12px; font-size: 14px; font-family: inherit; height: 46px;
+  }
+  button {
+    background: #3d6bf0; color: white; border: none; border-radius: 10px; padding: 0 18px;
+    font-size: 14px; cursor: pointer; font-weight: 600;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  .examples { max-width: 780px; margin: 0 auto 10px; font-size: 12px; color: #6f6f80; }
+  .examples button { background: #1c1c24; color: #b7b7c4; font-weight: 400; padding: 5px 10px; border-radius: 8px; margin: 0 6px 6px 0; font-size: 12px; }
+  .empty { max-width: 780px; margin: 60px auto; text-align: center; color: #6f6f80; font-size: 14px; }
+</style>
+</head>
+<body>
+<aside>
+  <h2>Investigations</h2>
+  <div id="history"></div>
+</aside>
+<main>
+  <header>
+    <h1>Infra Investigator <span id="status" class="status-pill" style="display:none"></span></h1>
+    <p>Ask about the demo system (api-gateway, auth-service, catalog-service, payments-service, inventory-db, users-db).</p>
+  </header>
+  <div id="transcript"><div class="empty">Start an investigation below, or pick one from the sidebar.</div></div>
+  <footer>
+    <div class="examples" id="examples"></div>
+    <form id="form">
+      <textarea id="prompt" placeholder="e.g. Why is checkout slow during peak hours?"></textarea>
+      <button type="submit" id="submit">Investigate</button>
+    </form>
+  </footer>
+</main>
+<script>
+const EXAMPLES = [
+  "Is anything wrong with payments-service?",
+  "Did the last catalog-service deploy cause any problems?",
+  "Are any resources misconfigured?",
+  "Why might checkout be slow during peak hours?",
+];
+
+const historyEl = document.getElementById('history');
+const transcriptEl = document.getElementById('transcript');
+const statusEl = document.getElementById('status');
+const formEl = document.getElementById('form');
+const promptEl = document.getElementById('prompt');
+const submitEl = document.getElementById('submit');
+const examplesEl = document.getElementById('examples');
+
+let currentId = null;
+let pollTimer = null;
+
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem('investigations') || '[]'); } catch { return []; }
+}
+function saveHistory(list) {
+  localStorage.setItem('investigations', JSON.stringify(list.slice(0, 50)));
+}
+function addToHistory(id, prompt) {
+  const list = loadHistory();
+  list.unshift({ id, prompt, at: Date.now() });
+  saveHistory(list);
+  renderHistory();
+}
+function renderHistory() {
+  const list = loadHistory();
+  historyEl.innerHTML = '';
+  for (const item of list) {
+    const div = document.createElement('div');
+    div.className = 'hist-item' + (item.id === currentId ? ' active' : '');
+    div.textContent = item.prompt;
+    div.title = item.prompt;
+    div.onclick = () => openInvestigation(item.id);
+    historyEl.appendChild(div);
+  }
+}
+
+examplesEl.innerHTML = EXAMPLES.map(e => \`<button type="button">\${e}</button>\`).join('');
+examplesEl.querySelectorAll('button').forEach((b, i) => b.onclick = () => { promptEl.value = EXAMPLES[i]; });
+
+function setStatus(status) {
+  statusEl.style.display = 'inline-block';
+  statusEl.textContent = status;
+  statusEl.className = 'status-pill status-' + status;
+}
+
+function renderTranscript(messages, findings, meta) {
+  transcriptEl.innerHTML = '';
+  if (messages.length === 0) {
+    transcriptEl.innerHTML = '<div class="empty">Investigating...</div>';
+  }
+  for (const m of messages) {
+    const div = document.createElement('div');
+    let cls = 'assistant', label = 'agent', text = m.content;
+    if (m.role === 'user' && m === messages[0]) { cls = 'user'; label = 'you'; }
+    else if (m.role === 'user' && text.startsWith('Tool ')) { cls = 'tool-result'; label = 'tool result'; }
+    else if (m.role === 'user') { cls = 'user'; label = 'you'; }
+    else if (m.role === 'assistant' && text.startsWith('Calling tool')) { cls = 'tool-call'; label = 'tool call'; }
+    else { cls = 'assistant'; label = 'agent'; }
+    div.className = 'msg ' + cls;
+    div.innerHTML = \`<div class="role">\${label}</div><div class="bubble"></div>\`;
+    div.querySelector('.bubble').textContent = text;
+    transcriptEl.appendChild(div);
+  }
+  if (findings) {
+    const div = document.createElement('div');
+    div.className = 'findings';
+    const items = (findings.findings || []).map(f => \`
+      <div class="finding-item">
+        <div class="title">\${f.title || ''}</div>
+        <div class="meta">\${f.service || ''} \${f.confidence ? '&middot; confidence: ' + f.confidence : ''}</div>
+        <div class="evidence">\${f.evidence || ''}</div>
+      </div>\`).join('');
+    div.innerHTML = \`<h3>Findings</h3><div>\${findings.summary || ''}</div>\${items}
+      \${findings.nothing_found ? '<div class="meta" style="margin-top:8px">No problems found.</div>' : ''}
+      \${findings.budget_exhausted ? '<div class="meta" style="margin-top:8px">Stopped: ran out of step budget before finalizing.</div>' : ''}\`;
+    transcriptEl.appendChild(div);
+  }
+  if (meta && meta.status === 'error') {
+    const div = document.createElement('div');
+    div.className = 'findings';
+    div.style.background = '#241010';
+    div.style.borderColor = '#4a1f1f';
+    div.textContent = 'Error: ' + (meta.error || 'unknown error');
+    transcriptEl.appendChild(div);
+  }
+  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+}
+
+async function poll() {
+  const res = await fetch('/api/investigations/' + currentId);
+  if (!res.ok) return;
+  const data = await res.json();
+  setStatus(data.meta.status);
+  renderTranscript(data.messages, data.meta.findings, data.meta);
+  if (data.meta.status !== 'running') {
+    clearInterval(pollTimer);
+    pollTimer = null;
+    submitEl.disabled = false;
+  }
+}
+
+function openInvestigation(id) {
+  currentId = id;
+  renderHistory();
+  if (pollTimer) clearInterval(pollTimer);
+  poll();
+  pollTimer = setInterval(poll, 1200);
+  submitEl.disabled = true;
+}
+
+formEl.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const prompt = promptEl.value.trim();
+  if (!prompt) return;
+  submitEl.disabled = true;
+  const res = await fetch('/api/investigations', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    alert(data.error || 'failed to start investigation');
+    submitEl.disabled = false;
+    return;
+  }
+  promptEl.value = '';
+  addToHistory(data.id, prompt);
+  openInvestigation(data.id);
+});
+
+renderHistory();
+const list = loadHistory();
+if (list.length) openInvestigation(list[0].id);
+</script>
+</body>
+</html>

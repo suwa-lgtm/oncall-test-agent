@@ -1,0 +1,22 @@
+name = "polylane-infra-agent"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+[assets]
+directory = "./public"
+
+[ai]
+binding = "AI"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "polylane-demo-app-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[durable_objects.bindings]]
+name = "INVESTIGATION"
+class_name = "Investigation"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Investigation"]

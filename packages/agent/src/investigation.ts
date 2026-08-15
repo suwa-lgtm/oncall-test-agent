@@ -1,0 +1,178 @@
+import { runTool, TOOL_DEFS, ToolError } from "./tools";
+
+export interface Env {
+  DB: D1Database;
+  AI: Ai;
+  INVESTIGATION: DurableObjectNamespace;
+}
+
+const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+const MAX_STEPS = 12;
+const MAX_RETRIES_PER_STEP = 3;
+
+const SYSTEM_PROMPT = `You are an infrastructure investigator for a small e-commerce system on Cloudflare Workers, made of six services: api-gateway, auth-service, catalog-service, payments-service, inventory-db, users-db. You have tools to query real telemetry (spans/traces) recorded from that system.
+
+Your job: investigate the user's question and find the ROOT CAUSE, grounded in evidence, not guesses. The dataset is far too large to read directly (well over 100k spans) -- you must aggregate and sample your way to an answer, the way a real engineer would: get oriented, look for anomalies in aggregates, sample or trace into anything suspicious, then confirm your hypothesis with more data before concluding.
+
+Rules:
+- Call get_system_context first if you haven't already, to see the service topology, recent deploys, and configs.
+- Prefer aggregate_spans for trends/comparisons; use sample_spans or get_trace only to inspect concrete examples once you have a lead.
+- Do not claim something is a root cause without having queried data that supports it.
+- You have a limited number of steps. Work efficiently -- don't repeat a query you've already run.
+- When you are confident in your conclusion (or have run out of promising leads), call finalize_investigation exactly once with your findings. If you genuinely find nothing wrong, say so via nothing_found -- do not invent a problem.`;
+
+type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+
+interface Meta {
+  prompt: string;
+  status: "running" | "done" | "error";
+  createdAtMs: number;
+  updatedAtMs: number;
+  stepCount: number;
+  retries: number;
+  error?: string;
+  findings?: unknown;
+}
+
+export class Investigation {
+  ctx: DurableObjectState;
+  env: Env;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+
+  private async loadMeta(): Promise<Meta | undefined> {
+    return this.ctx.storage.get<Meta>("meta");
+  }
+  private async loadMessages(): Promise<ChatMessage[]> {
+    return (await this.ctx.storage.get<ChatMessage[]>("messages")) ?? [];
+  }
+  private async save(meta: Meta, messages: ChatMessage[]): Promise<void> {
+    meta.updatedAtMs = Date.now();
+    await this.ctx.storage.put({ meta, messages });
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+
+    if (url.pathname === "/start" && req.method === "POST") {
+      const existing = await this.loadMeta();
+      if (existing) return Response.json({ meta: existing });
+
+      const { prompt } = (await req.json()) as { prompt: string };
+      const meta: Meta = {
+        prompt,
+        status: "running",
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+        stepCount: 0,
+        retries: 0,
+      };
+      const messages: ChatMessage[] = [
+        { role: "system", content: SYSTEM_PROMPT },
+        { role: "user", content: prompt },
+      ];
+      await this.save(meta, messages);
+      await this.ctx.storage.setAlarm(Date.now()); // kick off the loop; survives disconnects from here on
+      return Response.json({ meta });
+    }
+
+    if (url.pathname === "/state" && req.method === "GET") {
+      const meta = await this.loadMeta();
+      if (!meta) return new Response("not found", { status: 404 });
+      const messages = await this.loadMessages();
+      return Response.json({ meta, messages: messages.filter((m) => m.role !== "system") });
+    }
+
+    return new Response("not found", { status: 404 });
+  }
+
+  async alarm(): Promise<void> {
+    const meta = await this.loadMeta();
+    if (!meta || meta.status !== "running") return;
+
+    if (meta.stepCount >= MAX_STEPS) {
+      meta.status = "done";
+      meta.findings = {
+        summary: "Investigation stopped after reaching its step budget without calling finalize_investigation.",
+        findings: [],
+        nothing_found: false,
+        budget_exhausted: true,
+      };
+      await this.save(meta, await this.loadMessages());
+      return;
+    }
+
+    const messages = await this.loadMessages();
+
+    let result: { response?: string; tool_calls?: { name: string; arguments: any }[] };
+    try {
+      result = (await this.env.AI.run(MODEL, { messages, tools: TOOL_DEFS } as any)) as any;
+    } catch (err) {
+      meta.retries += 1;
+      if (meta.retries > MAX_RETRIES_PER_STEP) {
+        meta.status = "error";
+        meta.error = `model call failed after ${MAX_RETRIES_PER_STEP} retries: ${(err as Error).message}`;
+        await this.save(meta, messages);
+        return;
+      }
+      await this.save(meta, messages);
+      await this.ctx.storage.setAlarm(Date.now() + 2000 * meta.retries);
+      return;
+    }
+    meta.retries = 0;
+
+    const toolCalls = result.tool_calls ?? [];
+
+    if (toolCalls.length === 0) {
+      // Model produced plain text instead of calling a tool. Nudge it to
+      // either keep investigating or explicitly finalize -- we don't treat
+      // silence as "done" because that's an easy way for a model to bail
+      // early without evidence.
+      messages.push({ role: "assistant", content: result.response ?? "(no output)" });
+      messages.push({
+        role: "user",
+        content:
+          "Continue the investigation by calling a tool, or call finalize_investigation if you have enough evidence to conclude.",
+      });
+      meta.stepCount += 1;
+      await this.save(meta, messages);
+      await this.ctx.storage.setAlarm(Date.now());
+      return;
+    }
+
+    for (const call of toolCalls) {
+      messages.push({
+        role: "assistant",
+        content: `Calling tool ${call.name} with arguments ${JSON.stringify(call.arguments ?? {})}`,
+      });
+
+      if (call.name === "finalize_investigation") {
+        meta.status = "done";
+        meta.findings = call.arguments;
+        break;
+      }
+
+      let toolResult: unknown;
+      try {
+        toolResult = await runTool(this.env.DB, call.name, call.arguments);
+      } catch (err) {
+        toolResult = {
+          error: err instanceof ToolError ? err.message : `tool '${call.name}' failed: ${(err as Error).message}`,
+        };
+      }
+      messages.push({
+        role: "user",
+        content: `Tool ${call.name} returned:\n${JSON.stringify(toolResult)}\n\nContinue the investigation.`,
+      });
+    }
+
+    meta.stepCount += 1;
+    await this.save(meta, messages);
+    if (meta.status === "running") {
+      await this.ctx.storage.setAlarm(Date.now()); // next step, independent of any open HTTP connection
+    }
+  }
+}
