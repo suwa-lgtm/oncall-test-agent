@@ -6,9 +6,21 @@ export interface Env {
   INVESTIGATION: DurableObjectNamespace;
 }
 
-const MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+// Workers AI's free allocation (10k neurons/day) is shared across every
+// model on the account, not per-model -- switching models doesn't buy back
+// quota already spent today, but a smaller model spends less per
+// investigation going forward. gpt-oss-20b is ~1/3 the params of the
+// llama-3.3-70b we started with and is purpose-built for tool use, at some
+// cost to reasoning depth. See NOTES.md.
+const MODEL = "@cf/openai/gpt-oss-20b";
 const MAX_STEPS = 12;
 const MAX_RETRIES_PER_STEP = 3;
+// The model will sometimes narrate a tool call in prose ("Calling tool X...")
+// without actually invoking the function-calling mechanism, then finalize
+// anyway on the strength of that narration. Refuse finalize_investigation
+// until at least this many *real* tool executions have happened, unless the
+// step budget is nearly exhausted (escape valve so it can't get stuck).
+const MIN_REAL_TOOL_CALLS_BEFORE_FINALIZE = 2;
 
 const SYSTEM_PROMPT = `You are an infrastructure investigator for a small e-commerce system on Cloudflare Workers, made of six services: api-gateway, auth-service, catalog-service, payments-service, inventory-db, users-db. You have tools to query real telemetry (spans/traces) recorded from that system.
 
@@ -30,8 +42,27 @@ interface Meta {
   updatedAtMs: number;
   stepCount: number;
   retries: number;
+  realToolCalls: number;
   error?: string;
   findings?: unknown;
+}
+
+/** The model sometimes returns findings/booleans JSON-encoded as strings
+ * instead of the actual typed value the schema asked for. Coerce defensively
+ * so a UI or evaluator downstream never has to guess about the shape. */
+function normalizeFindings(raw: any): any {
+  if (raw == null || typeof raw !== "object") return raw;
+  const out = { ...raw };
+  if (typeof out.findings === "string") {
+    try {
+      out.findings = JSON.parse(out.findings);
+    } catch {
+      out.findings = [];
+    }
+  }
+  if (!Array.isArray(out.findings)) out.findings = [];
+  if (typeof out.nothing_found === "string") out.nothing_found = out.nothing_found === "true";
+  return out;
 }
 
 export class Investigation {
@@ -69,6 +100,7 @@ export class Investigation {
         updatedAtMs: Date.now(),
         stepCount: 0,
         retries: 0,
+        realToolCalls: 0,
       };
       const messages: ChatMessage[] = [
         { role: "system", content: SYSTEM_PROMPT },
@@ -135,7 +167,7 @@ export class Investigation {
       messages.push({
         role: "user",
         content:
-          "Continue the investigation by calling a tool, or call finalize_investigation if you have enough evidence to conclude.",
+          "That response did not actually invoke a tool (describing a tool call in words does not count -- you must use the tool-calling mechanism). Call a tool now, or call finalize_investigation if you truly have enough evidence.",
       });
       meta.stepCount += 1;
       await this.save(meta, messages);
@@ -150,8 +182,15 @@ export class Investigation {
       });
 
       if (call.name === "finalize_investigation") {
+        if (meta.realToolCalls < MIN_REAL_TOOL_CALLS_BEFORE_FINALIZE && meta.stepCount < MAX_STEPS - 2) {
+          messages.push({
+            role: "user",
+            content: `You've only actually executed ${meta.realToolCalls} tool call(s) so far -- that's not enough to ground a conclusion. Gather more evidence (aggregate, sample, or trace) before calling finalize_investigation again.`,
+          });
+          continue;
+        }
         meta.status = "done";
-        meta.findings = call.arguments;
+        meta.findings = normalizeFindings(call.arguments);
         break;
       }
 
@@ -163,6 +202,7 @@ export class Investigation {
           error: err instanceof ToolError ? err.message : `tool '${call.name}' failed: ${(err as Error).message}`,
         };
       }
+      meta.realToolCalls += 1;
       messages.push({
         role: "user",
         content: `Tool ${call.name} returned:\n${JSON.stringify(toolResult)}\n\nContinue the investigation.`,

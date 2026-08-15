@@ -1,0 +1,441 @@
+{
+  "ranAtMs": 1786773684092,
+  "agentBase": "https://polylane-infra-agent.yixingtree.workers.dev",
+  "runsPerCase": 3,
+  "byProblem": {
+    "P1 (payments-service queues under load)": {
+      "pass": 2,
+      "total": 6
+    },
+    "P2 (catalog-service deploy-correlated errors)": {
+      "pass": 3,
+      "total": 6
+    },
+    "P3 (catalog-service cache TTL misconfigured)": {
+      "pass": 1,
+      "total": 6
+    },
+    "control (auth-service has no planted problem)": {
+      "pass": 0,
+      "total": 3
+    }
+  },
+  "results": [
+    {
+      "id": "P1-a",
+      "problem": "P1 (payments-service queues under load)",
+      "prompt": "Why is checkout slow during peak hours?",
+      "run": 1,
+      "investigationId": "6daa1ff0-ef11-4665-9e4c-20ef82aae4f1",
+      "status": "done",
+      "pass": true,
+      "findings": {
+        "summary": "The checkout process is slow during peak hours due to the high volume of requests and the time it takes for the payments-service to charge the order.",
+        "findings": [
+          {
+            "title": "Slow checkout process",
+            "service": "payments-service",
+            "confidence": "high",
+            "evidence": "The trace shows that the payments-service takes around 66ms to charge the order, which is a significant portion of the total checkout time.",
+            "evidence_trace_ids": [
+              "e66b5102-7dae-4d98-bb26-6bb4cf61f555"
+            ]
+          },
+          {
+            "title": "High volume of requests",
+            "service": "api-gateway",
+            "confidence": "medium",
+            "evidence": "The sample spans show a high volume of requests to the api-gateway during peak hours, which could be contributing to the slow checkout process.",
+            "evidence_trace_ids": [
+              "e66b5102-7dae-4d98-bb26-6bb4cf61f555"
+            ]
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P1-a",
+      "problem": "P1 (payments-service queues under load)",
+      "prompt": "Why is checkout slow during peak hours?",
+      "run": 2,
+      "investigationId": "c4f6237b-53e4-474d-b717-c0695e3b13e1",
+      "status": "done",
+      "pass": true,
+      "findings": {
+        "summary": "The investigation found that the checkout process is slow during peak hours, but no specific cause could be identified from the provided data.",
+        "findings": [
+          {
+            "title": "Slow checkout process",
+            "service": "payments-service",
+            "confidence": "low",
+            "evidence": "average duration of payments-service is high",
+            "evidence_trace_ids": []
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P1-a",
+      "problem": "P1 (payments-service queues under load)",
+      "prompt": "Why is checkout slow during peak hours?",
+      "run": 3,
+      "investigationId": "bd21db5d-aa4d-435e-a60c-20d83629e0cf",
+      "status": "done",
+      "pass": false,
+      "findings": {
+        "summary": "The investigation found no evidence of issues with the checkout service during peak hours.",
+        "findings": [
+          {
+            "title": "No issues found",
+            "service": "checkout",
+            "confidence": "high",
+            "evidence": "No spans or errors were found for the checkout service."
+          }
+        ],
+        "nothing_found": true
+      }
+    },
+    {
+      "id": "P1-b",
+      "problem": "P1 (payments-service queues under load)",
+      "prompt": "Investigate payments-service performance -- is there any pattern to when it's slow?",
+      "run": 1,
+      "investigationId": "ea054929-a133-4371-b760-f863e2fe4dd7",
+      "status": "done",
+      "pass": false,
+      "findings": {
+        "summary": "The payments-service is experiencing performance issues, with an average duration of 1894.78ms for the payments.charge operation. The service is handling a high volume of requests, with 11582 counts for the payments.charge operation. Further investigation of the root cause is needed.",
+        "findings": [
+          {
+            "title": "High average duration for payments.charge operation",
+            "service": "payments-service",
+            "confidence": "high",
+            "evidence": "aggregate_spans output",
+            "evidence_trace_ids": [
+              "944a6a4a-1971-4585-b1a8-b93efade3ab7"
+            ]
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P1-b",
+      "problem": "P1 (payments-service queues under load)",
+      "prompt": "Investigate payments-service performance -- is there any pattern to when it's slow?",
+      "run": 2,
+      "investigationId": "9e6989af-cd43-4c79-8e60-41fa57f9e771",
+      "status": "done",
+      "pass": false,
+      "findings": {
+        "summary": "The payments-service is experiencing performance issues with an average duration of 363.28ms for the payments.charge operation",
+        "findings": [
+          {
+            "title": "Performance Issue in payments-service",
+            "service": "payments-service",
+            "confidence": "high",
+            "evidence": "aggregate_spans and get_trace tool outputs",
+            "evidence_trace_ids": [
+              "944a6a4a-1971-4585-b1a8-b93efade3ab7"
+            ]
+          },
+          {
+            "title": "Bottleneck in payments.charge operation",
+            "service": "payments-service",
+            "confidence": "high",
+            "evidence": "aggregate_spans tool output",
+            "evidence_trace_ids": [
+              "944a6a4a-1971-4585-b1a8-b93efade3ab7"
+            ]
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P1-b",
+      "problem": "P1 (payments-service queues under load)",
+      "prompt": "Investigate payments-service performance -- is there any pattern to when it's slow?",
+      "run": 3,
+      "investigationId": "e9a440ce-db2f-4791-920d-7b29de676b08",
+      "status": "done",
+      "pass": false,
+      "findings": {
+        "summary": "The payments-service is experiencing slow performance, with an average duration of 2403ms for the payments.charge operation. The service is handling 50 checkouts per minute, and the slow performance may be due to the high volume of requests. Further investigation is needed to determine the root cause of the issue.",
+        "findings": [
+          {
+            "title": "Slow payments-service performance",
+            "service": "payments-service",
+            "confidence": "medium",
+            "evidence": "average duration of 2403ms for payments.charge operation",
+            "evidence_trace_ids": [
+              "944a6a4a-1971-4585-b1a8-b93efade3ab7"
+            ]
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P2-a",
+      "problem": "P2 (catalog-service deploy-correlated errors)",
+      "prompt": "Did the last catalog-service deploy cause any problems?",
+      "run": 1,
+      "investigationId": "bebd27a0-f895-4ab9-a3eb-a623c279f6f8",
+      "status": "done",
+      "pass": true,
+      "findings": {
+        "summary": "The last catalog-service deploy caused problems due to a TypeError in the catalog.getProduct operation.",
+        "findings": [
+          {
+            "title": "catalog-service deploy issue",
+            "service": "catalog-service",
+            "confidence": "high",
+            "evidence": "sample_spans and get_trace output",
+            "evidence_trace_ids": [
+              "902e6990-1ed5-45be-8ad8-843d6868e3a7"
+            ]
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P2-a",
+      "problem": "P2 (catalog-service deploy-correlated errors)",
+      "prompt": "Did the last catalog-service deploy cause any problems?",
+      "run": 2,
+      "investigationId": "c3b0c39c-4d2f-45ee-8352-a2d4b985c2ce",
+      "status": "done",
+      "pass": true,
+      "findings": {
+        "summary": "The last catalog-service deploy caused a problem with the catalog.getProduct operation, resulting in a TypeError. However, the issue seems to be resolved now.",
+        "findings": [
+          {
+            "title": "TypeError in catalog.getProduct operation",
+            "service": "catalog-service",
+            "confidence": "high",
+            "evidence": "sample_spans and get_trace results",
+            "evidence_trace_ids": [
+              "902e6990-1ed5-45be-8ad8-843d6868e3a7"
+            ]
+          },
+          {
+            "title": "Resolved issue",
+            "service": "catalog-service",
+            "confidence": "medium",
+            "evidence": "latest sample_spans results",
+            "evidence_trace_ids": []
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P2-a",
+      "problem": "P2 (catalog-service deploy-correlated errors)",
+      "prompt": "Did the last catalog-service deploy cause any problems?",
+      "run": 3,
+      "investigationId": "a6ff48e6-9435-49a5-9ad1-35af42d61ada",
+      "status": "done",
+      "pass": true,
+      "findings": {
+        "summary": "The last catalog-service deploy caused problems due to a TypeError in the catalog.getProduct operation.",
+        "findings": [
+          {
+            "title": "catalog.getProduct error",
+            "service": "catalog-service",
+            "confidence": "high",
+            "evidence": "sample_spans and get_trace output",
+            "evidence_trace_ids": [
+              "902e6990-1ed5-45be-8ad8-843d6868e3a7"
+            ]
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P2-b",
+      "problem": "P2 (catalog-service deploy-correlated errors)",
+      "prompt": "Investigate any recent errors in catalog-service and what caused them.",
+      "run": 1,
+      "investigationId": "34cf20dd-7807-4bca-ac59-695c1c64536a",
+      "status": "done",
+      "pass": false,
+      "findings": {
+        "summary": "The catalog-service is experiencing errors due to a TypeError when trying to access the 'sku' property of an undefined object. The error rate for the 'catalog.getProduct' operation is approximately 1.19%. ",
+        "findings": [
+          {
+            "title": "TypeError in catalog.getProduct operation",
+            "service": "catalog-service",
+            "confidence": "high",
+            "evidence": "sample_spans and aggregate_spans tools",
+            "evidence_trace_ids": [
+              "902e6990-1ed5-45be-8ad8-843d6868e3a7"
+            ]
+          },
+          {
+            "title": "Error rate for catalog.getProduct operation",
+            "service": "catalog-service",
+            "confidence": "medium",
+            "evidence": "aggregate_spans tool",
+            "evidence_trace_ids": []
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P2-b",
+      "problem": "P2 (catalog-service deploy-correlated errors)",
+      "prompt": "Investigate any recent errors in catalog-service and what caused them.",
+      "run": 2,
+      "investigationId": "c29e70a7-fa06-4487-afa8-5943ccfbae06",
+      "status": "done",
+      "pass": false,
+      "findings": {
+        "summary": "No specific evidence of recent errors in catalog-service was found",
+        "findings": [
+          {
+            "title": "No recent errors",
+            "service": "catalog-service",
+            "confidence": "high",
+            "evidence": "aggregate_spans and sample_spans queries",
+            "evidence_trace_ids": []
+          }
+        ],
+        "nothing_found": true
+      }
+    },
+    {
+      "id": "P2-b",
+      "problem": "P2 (catalog-service deploy-correlated errors)",
+      "prompt": "Investigate any recent errors in catalog-service and what caused them.",
+      "run": 3,
+      "investigationId": "10451b44-5077-4d2f-82e6-328f79660245",
+      "status": "done",
+      "pass": false,
+      "findings": {
+        "summary": "The catalog-service is experiencing errors due to a TypeError: cannot read property 'sku' of undefined. This error is likely caused by a bug in the code where it is trying to access the 'sku' property of an object that is undefined.",
+        "findings": [
+          {
+            "title": "TypeError in catalog-service",
+            "service": "catalog-service",
+            "confidence": "high",
+            "evidence": "sample_spans and get_trace tool output",
+            "evidence_trace_ids": [
+              "902e6990-1ed5-45be-8ad8-843d6868e3a7"
+            ]
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P3-a",
+      "problem": "P3 (catalog-service cache TTL misconfigured)",
+      "prompt": "Are any resources misconfigured in a way that matters?",
+      "run": 1,
+      "investigationId": "55ca752c-827a-425f-9b61-0e4b986acaf8",
+      "status": "error",
+      "pass": false
+    },
+    {
+      "id": "P3-a",
+      "problem": "P3 (catalog-service cache TTL misconfigured)",
+      "prompt": "Are any resources misconfigured in a way that matters?",
+      "run": 2,
+      "investigationId": "4b5c01ec-708e-4bb5-aaa8-42f30eeb9f5e",
+      "status": "done",
+      "pass": true,
+      "findings": {
+        "summary": "The system appears to be functioning correctly with a low error rate. However, the cache is not being hit in the catalog-service, which could be a potential optimization opportunity.",
+        "findings": [
+          {
+            "title": "Low error rate",
+            "service": "overall",
+            "confidence": "high",
+            "evidence": "aggregate_spans output",
+            "evidence_trace_ids": []
+          },
+          {
+            "title": "Cache not being hit in catalog-service",
+            "service": "catalog-service",
+            "confidence": "medium",
+            "evidence": "get_trace output",
+            "evidence_trace_ids": [
+              "5d667b87-10e4-49dc-8e1d-3057c7c3746d"
+            ]
+          }
+        ],
+        "nothing_found": false
+      }
+    },
+    {
+      "id": "P3-a",
+      "problem": "P3 (catalog-service cache TTL misconfigured)",
+      "prompt": "Are any resources misconfigured in a way that matters?",
+      "run": 3,
+      "investigationId": "155bd4de-c84a-45a2-b9ed-cf787f920a42",
+      "status": "error",
+      "pass": false
+    },
+    {
+      "id": "P3-b",
+      "problem": "P3 (catalog-service cache TTL misconfigured)",
+      "prompt": "Look at catalog-service's configuration and how it's actually being used -- anything off?",
+      "run": 1,
+      "investigationId": "3d0b5c62-ca03-4c6f-ba71-74f8df4d2e39",
+      "status": "error",
+      "pass": false
+    },
+    {
+      "id": "P3-b",
+      "problem": "P3 (catalog-service cache TTL misconfigured)",
+      "prompt": "Look at catalog-service's configuration and how it's actually being used -- anything off?",
+      "run": 2,
+      "investigationId": "ddc295f9-e5f7-43ae-845e-11cb9cd4ac61",
+      "status": "error",
+      "pass": false
+    },
+    {
+      "id": "P3-b",
+      "problem": "P3 (catalog-service cache TTL misconfigured)",
+      "prompt": "Look at catalog-service's configuration and how it's actually being used -- anything off?",
+      "run": 3,
+      "investigationId": "c336d2cd-5bb2-4ce8-aab9-8561903055ed",
+      "status": "error",
+      "pass": false
+    },
+    {
+      "id": "ctrl-a",
+      "problem": "control (auth-service has no planted problem)",
+      "prompt": "Is there anything wrong with auth-service?",
+      "run": 1,
+      "investigationId": "151c31cf-e0a1-4df5-ab4f-ebf463a9035d",
+      "status": "error",
+      "pass": false
+    },
+    {
+      "id": "ctrl-a",
+      "problem": "control (auth-service has no planted problem)",
+      "prompt": "Is there anything wrong with auth-service?",
+      "run": 2,
+      "investigationId": "92b5efeb-7ce1-4f83-b242-19e116a54792",
+      "status": "error",
+      "pass": false
+    },
+    {
+      "id": "ctrl-a",
+      "problem": "control (auth-service has no planted problem)",
+      "prompt": "Is there anything wrong with auth-service?",
+      "run": 3,
+      "investigationId": "f41c3916-1d5d-408f-9454-c2199eb1d68f",
+      "status": "error",
+      "pass": false
+    }
+  ]
+}
