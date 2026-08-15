@@ -11,7 +11,7 @@ binding = "AI"
 [[d1_databases]]
 binding = "DB"
 database_name = "polylane-demo-app-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "ed4fdb99-0fc7-459e-aca7-b10fef898ac3"
 
 [[durable_objects.bindings]]
 name = "INVESTIGATION"

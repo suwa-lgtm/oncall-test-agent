@@ -40,7 +40,11 @@ const WINDOW_DAYS = 14;
 const TICK_MINUTES = 2;
 const ROWS_PER_FILE = 4000; // keeps each .sql file small enough for `wrangler d1 execute`
 
-const now = Date.now();
+// SEED_NOW_MS lets a re-run regenerate data for the exact same window as an
+// already-deployed demo-app (whose SIM_WINDOW_START_MS is fixed at deploy
+// time) -- without it, re-running would drift the window forward and
+// desync from what's live.
+const now = process.env.SEED_NOW_MS ? Number(process.env.SEED_NOW_MS) : Date.now();
 const windowStartMs = now - WINDOW_DAYS * 24 * 60 * 60 * 1000;
 
 const newId = () => crypto.randomUUID().slice(0, 12);
@@ -52,12 +56,18 @@ let totalSpans = 0;
 let totalRequests = 0;
 const counters = { catalogBugErrors: 0, peakCheckoutRequests: 0, cacheMisses: 0 };
 
+const ROWS_PER_INSERT = 150; // SQLite/D1 rejects a single INSERT with too many value-tuples (SQLITE_TOOBIG)
+
 async function flushSpanFile() {
   if (spanRows.length === 0) return;
-  const sql =
-    `INSERT INTO spans (trace_id, span_id, parent_span_id, service, operation, start_ms, duration_ms, status, http_status, error_message, attributes) VALUES\n` +
-    spanRows.join(",\n") +
-    ";\n";
+  let sql = "";
+  for (let i = 0; i < spanRows.length; i += ROWS_PER_INSERT) {
+    const chunk = spanRows.slice(i, i + ROWS_PER_INSERT);
+    sql +=
+      `INSERT INTO spans (trace_id, span_id, parent_span_id, service, operation, start_ms, duration_ms, status, http_status, error_message, attributes) VALUES\n` +
+      chunk.join(",\n") +
+      ";\n";
+  }
   fileIndex += 1;
   await writeFile(path.join(OUT_DIR, `spans-${String(fileIndex).padStart(4, "0")}.sql`), sql);
   spanRows = [];
