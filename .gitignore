@@ -1,0 +1,7 @@
+node_modules/
+.wrangler/
+dist/
+*.sqlite
+.dev.vars
+.DS_Store
+packages/demo-app/seed-sql/

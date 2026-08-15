@@ -1,0 +1,17 @@
+{
+  "name": "polylane-infra-agent",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:demo": "npm run dev -w packages/demo-app",
+    "dev:agent": "npm run dev -w packages/agent",
+    "deploy:demo": "npm run deploy -w packages/demo-app",
+    "deploy:agent": "npm run deploy -w packages/agent"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.2",
+    "wrangler": "^3.90.0"
+  }
+}

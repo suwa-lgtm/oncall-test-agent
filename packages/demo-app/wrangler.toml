@@ -1,0 +1,27 @@
+name = "polylane-demo-app"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+
+# Set by scripts/generate-seed.mjs when history is (re)seeded: the epoch ms
+# where the 14-day seeded history window starts. The catalog-service bug
+# (planted problem #2) is a fixed offset into this window. Live traffic
+# (scheduled handler) always runs after the window, so the bug is correctly
+# "already fixed" for anything happening today. Placeholder until seeded.
+[vars]
+SIM_WINDOW_START_MS = "0"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "polylane-demo-app-db"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+
+[[durable_objects.bindings]]
+name = "LOAD_TRACKER"
+class_name = "LoadTracker"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LoadTracker"]
+
+[triggers]
+crons = ["*/1 * * * *"]
