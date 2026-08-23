@@ -15,6 +15,44 @@ export interface Env {
 const MODEL = "@cf/openai/gpt-oss-20b";
 const MAX_STEPS = 12;
 const MAX_RETRIES_PER_STEP = 3;
+
+// Workers AI does not normalize tool-calling across models the way its docs
+// imply. llama-3.3-70b accepts a flat {name, description, parameters} tool
+// shape and returns a convenience top-level {response, tool_calls} field
+// alongside a full OpenAI-style `choices[0].message`. gpt-oss-20b rejects
+// the flat tool shape outright (code 8001 "Invalid input") and only ever
+// returns the OpenAI shape, no top-level convenience field. The OpenAI
+// nested {type: "function", function: {...}} tool shape works for both
+// models, so that's what's sent; the response is normalized on the way
+// back to handle either shape, since a future model swap could go either
+// way again.
+const OPENAI_TOOL_DEFS = TOOL_DEFS.map((t) => ({ type: "function", function: t }));
+
+function extractModelResult(raw: any): { text: string | null; toolCalls: { name: string; arguments: any }[] } {
+  const message = raw?.choices?.[0]?.message;
+  if (message) {
+    const toolCalls = (message.tool_calls ?? []).map((tc: any) => {
+      let args = tc.function?.arguments ?? tc.arguments;
+      if (typeof args === "string") {
+        try {
+          args = JSON.parse(args);
+        } catch {
+          args = {};
+        }
+      }
+      return { name: tc.function?.name ?? tc.name, arguments: args ?? {} };
+    });
+    // Reasoning-style models (e.g. gpt-oss) can return an empty `content`
+    // with the actual thinking in `reasoning_content` when they stall
+    // without calling a tool -- surface that instead of a blank turn.
+    const text = message.content ?? message.reasoning_content ?? null;
+    return { text, toolCalls };
+  }
+  if (Array.isArray(raw?.tool_calls)) {
+    return { text: raw.response ?? null, toolCalls: raw.tool_calls };
+  }
+  return { text: raw?.response ?? null, toolCalls: [] };
+}
 // The model will sometimes narrate a tool call in prose ("Calling tool X...")
 // without actually invoking the function-calling mechanism, then finalize
 // anyway on the strength of that narration. Refuse finalize_investigation
@@ -127,21 +165,31 @@ export class Investigation {
 
     if (meta.stepCount >= MAX_STEPS) {
       meta.status = "done";
+      const priorMessages = await this.loadMessages();
+      // The model may have reached a real conclusion in its last text
+      // response without ever converting it into an actual
+      // finalize_investigation tool call -- surface that instead of
+      // discarding it, so a budget cutoff doesn't erase real reasoning.
+      const lastAssistantText = [...priorMessages]
+        .reverse()
+        .find((m) => m.role === "assistant" && !m.content.startsWith("Calling tool "))?.content;
       meta.findings = {
-        summary: "Investigation stopped after reaching its step budget without calling finalize_investigation.",
+        summary:
+          lastAssistantText ??
+          "Investigation stopped after reaching its step budget without calling finalize_investigation.",
         findings: [],
         nothing_found: false,
         budget_exhausted: true,
       };
-      await this.save(meta, await this.loadMessages());
+      await this.save(meta, priorMessages);
       return;
     }
 
     const messages = await this.loadMessages();
 
-    let result: { response?: string; tool_calls?: { name: string; arguments: any }[] };
+    let raw: any;
     try {
-      result = (await this.env.AI.run(MODEL, { messages, tools: TOOL_DEFS } as any)) as any;
+      raw = await this.env.AI.run(MODEL, { messages, tools: OPENAI_TOOL_DEFS } as any);
     } catch (err) {
       meta.retries += 1;
       if (meta.retries > MAX_RETRIES_PER_STEP) {
@@ -156,18 +204,20 @@ export class Investigation {
     }
     meta.retries = 0;
 
-    const toolCalls = result.tool_calls ?? [];
+    const { text, toolCalls } = extractModelResult(raw);
 
     if (toolCalls.length === 0) {
       // Model produced plain text instead of calling a tool. Nudge it to
       // either keep investigating or explicitly finalize -- we don't treat
       // silence as "done" because that's an easy way for a model to bail
       // early without evidence.
-      messages.push({ role: "assistant", content: result.response ?? "(no output)" });
+      messages.push({ role: "assistant", content: text ?? "(no output)" });
+      const nearBudget = meta.stepCount >= MAX_STEPS - 3;
       messages.push({
         role: "user",
-        content:
-          "That response did not actually invoke a tool (describing a tool call in words does not count -- you must use the tool-calling mechanism). Call a tool now, or call finalize_investigation if you truly have enough evidence.",
+        content: nearBudget
+          ? "That was not an actual tool call, and you are almost out of steps. On your NEXT response you must invoke finalize_investigation as a real tool call (not describe it in text) with whatever conclusion your evidence so far supports."
+          : "That response did not actually invoke a tool (describing a tool call in words does not count -- you must use the tool-calling mechanism). Call a tool now, or call finalize_investigation if you truly have enough evidence.",
       });
       meta.stepCount += 1;
       await this.save(meta, messages);
