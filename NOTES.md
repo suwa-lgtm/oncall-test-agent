@@ -2,71 +2,81 @@
 
 Three things that broke or surprised me while building this, and what changed as a result.
 
-## 1. The model narrates tool calls instead of making them
+## 1. Workers AI does not normalize tool-calling across models
 
-Early testing (`packages/agent/src/investigation.ts`) looked fine on the first
-few investigations, but a transcript against the live deployed agent showed
-this pattern:
+I built and tested the agent loop against `llama-3.3-70b-instruct-fp8-fast`
+first: flat `{name, description, parameters}` tool definitions, and a
+response shape with a convenient top-level `{response, tool_calls}`. It
+worked well. After exhausting that model's neuron budget (see #3) I switched
+the default to `gpt-oss-20b` -- a straightforward one-line model swap, or so
+I assumed. Every single call immediately failed:
 
 ```
-assistant: "...I would like to check the average duration of the operations
-in the payments-service. Calling tool aggregate_spans with arguments
-{...}"
+AiError: Invalid input (code: 8001)
 ```
 
-That is plain text, not an actual `tool_calls` entry in the API response.
-The model described making a call instead of making one. My loop correctly
-saw an empty `tool_calls` array and nudged it to continue -- so it didn't
-crash -- but the next time this happened, the model went ahead and called
-`finalize_investigation` anyway, citing "average duration metrics" as
-evidence for a query it had only described, never run.
+I tested directly against the REST API to isolate it from my own code, and
+found:
 
-I suspect this happened because the assistant messages I inject for its
-*real* past tool calls are formatted as `"Calling tool X with arguments
-{...}"` plain text (see note #2 below on why), and the model started
-pattern-matching that style back at me instead of using the actual
-function-calling mechanism.
+- `llama-3.3-70b` accepts my flat tool shape and returns *both* a
+  convenience `{response, tool_calls}` at the top level *and* a full
+  OpenAI-style `choices[0].message`.
+- `gpt-oss-20b` rejects the flat tool shape outright. It only accepts the
+  OpenAI-nested `{type: "function", function: {name, description,
+  parameters}}` shape, and only ever returns the full `choices[0].message`
+  -- no top-level convenience field at all. Its `tool_calls[].function.
+  arguments` is also a JSON *string*, not the parsed object llama returns.
 
-**What changed:** `finalize_investigation` now requires at least 2 real,
-executed tool calls first (tracked server-side in `meta.realToolCalls`,
-incremented only when a tool actually runs) -- with an escape valve near the
-step budget so a stubborn model can't get permanently stuck. The nudge
-message was also sharpened to say explicitly that describing a call in words
-doesn't count. This is the kind of "what happens when the model goes
-sideways" failure mode that's easy to miss if you only read a transcript
-that happened to work.
+I confirmed the nested shape works for *both* models before standardizing on
+it, rather than branching per-model. **What changed:** `investigation.ts`
+now always sends the OpenAI-nested tool shape, and normalizes the response
+by reading `choices[0].message` first (parsing `arguments` if it's a
+string), falling back to the flat shape if a future model returns that
+instead. Cloudflare's own function-calling docs don't mention this
+divergence -- I only found it by testing directly against the REST API for
+each candidate model before trusting a model swap in the actual agent.
 
-## 2. Structured tool arguments come back stringified
+## 2. A model can look like it's investigating without ever calling a tool
 
-Workers AI's function calling returns `tool_calls[].arguments` as parsed
-JSON per the docs, and mostly it does. But for the `finalize_investigation`
-call's `findings` (an array-of-objects field) and `nothing_found` (a
-boolean), the model frequently returned them JSON-*encoded as a string*
-instead of the actual typed value:
+Two different models, two different versions of the same underlying
+failure: the model produces text that *looks* like progress but isn't an
+actual tool invocation.
 
-```json
-{"summary": "...", "findings": "[{\"title\": \"...\"}]", "nothing_found": "true"}
-```
+With `llama-3.3-70b`, it would narrate a call in prose --
+`"...Calling tool aggregate_spans with arguments {...}"` as plain assistant
+text, not a real `tool_calls` entry -- then try to `finalize_investigation`
+citing that phantom call as evidence.
 
-`nothing_found` as the *string* `"false"` is a classic latent bug -- it's
-truthy in JS, so a naive `if (findings.nothing_found)` check would render
-"no problems found" even when problems *were* found. This would have quietly
-corrupted both the chat UI and the eval harness's grading without ever
-throwing an error.
+With `gpt-oss-20b` (a reasoning-style model), it was subtler: it reasons
+correctly in a separate `reasoning_content` field, often reaching a
+defensible conclusion, but the turn's actual `content` comes back empty and
+no tool is called -- over and over, silently burning the step budget. In my
+eval run every single case hit the full 12-step budget for exactly this
+reason: the model reasons its way to something correct but essentially
+never converts it into a real `finalize_investigation` call.
 
-**What changed:** added `normalizeFindings()` in `investigation.ts` that
-JSON.parses `findings` if it arrived as a string and coerces `"true"`/`"false"`
-strings to real booleans, applied once, server-side, before the result is
-ever persisted -- so nothing downstream (UI, eval harness, a future
-evaluator) has to special-case it.
+**What changed:** `finalize_investigation` is refused until at least 2 real
+tool executions have happened server-side (`meta.realToolCalls`, incremented
+only when a tool genuinely runs), with an escape valve near the step budget
+so it can't get stuck forever. `reasoning_content` is surfaced as a fallback
+when `content` is empty, so an empty-looking turn isn't just silently
+dropped. And when the step budget does run out, the investigation's
+`summary` now falls back to the model's last real reasoning text instead of
+a generic "ran out of steps" message -- so a budget cutoff doesn't erase
+work the model actually did. Separately, structured fields
+(`finalize_investigation`'s `findings`, `nothing_found`) sometimes come back
+JSON-encoded as strings instead of the typed values the schema asked for
+(`"nothing_found": "false"` is truthy in JS -- a real latent bug); that's
+now coerced server-side before anything is persisted, so nothing downstream
+has to guess.
 
 ## 3. The free Workers AI quota is shared across every model on the account
 
 Requirement 1 says the free tier is enough, and for a single investigation
 it is -- but the 10,000 neurons/day allocation is spent by *any* model you
 call, not per-model. Between manual testing and running the evaluation
-harness (Note 7 below) against the live agent, I burned through the entire
-daily allocation and got:
+harness against the live agent, I burned through the entire daily
+allocation and got:
 
 ```
 you have used up your daily free allocation of 10,000 neurons, please
@@ -75,18 +85,17 @@ usage.
 ```
 
 I initially assumed switching to a smaller model would unblock things
-immediately -- it didn't. I confirmed this by hitting three different
-candidate models directly via the Workers AI REST API and getting the exact
-same quota error from all three, which is what proved the quota is
-account-wide, not model-scoped.
+immediately -- it didn't. I confirmed the quota is account-wide, not
+model-scoped, by hitting three different candidate models directly via the
+Workers AI REST API and getting the identical quota error from all three.
 
-**What changed:** switched the default model from
-`llama-3.3-70b-instruct-fp8-fast` to `gpt-oss-20b` (a smaller model
+**What changed:** switched the default model to `gpt-oss-20b` (smaller,
 purpose-built for tool use) so future usage stretches further within the
-daily allocation, and rewrote the eval harness (`eval/run-eval.mjs`) to
-detect this specific error and abort early instead of burning through
-remaining test cases against a dead API, and to write results incrementally
-so a run that gets cut off mid-batch doesn't lose what it already collected.
-The honest cost of this: I couldn't finish a full evaluation run against the
-70B model before the quota reset, so the numbers in the README are from
-`gpt-oss-20b`, not the model I did most of my interactive testing against.
+daily allocation -- which is what surfaced note #1 above, since it turned
+out not to be a drop-in replacement. Also rewrote the eval harness
+(`eval/run-eval.mjs`) to detect this specific error and abort early instead
+of burning through remaining test cases against a dead API, and to write
+results incrementally so a run that gets cut off mid-batch doesn't lose what
+it already collected -- which is exactly what happened to the first eval
+run, and why the results in the README are from a second, later run after
+the quota reset and the schema bug was fixed.

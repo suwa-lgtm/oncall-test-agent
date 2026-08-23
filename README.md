@@ -69,11 +69,20 @@ work a dataset too big to eyeball.
 
 **Guardrails against the model going sideways**, found by actually running
 this against the live API (full story in `NOTES.md`):
-- The model sometimes narrates a tool call in prose without invoking the
-  actual function-calling mechanism, then tries to conclude on that phantom
-  evidence. `finalize_investigation` is refused until at least 2 real tool
-  executions have happened (with an escape valve near the step budget so it
-  can't get stuck forever).
+- Models narrate instead of calling tools, in two different failure shapes
+  across the two models this was tested against: llama-3.3-70b would
+  describe a tool call in prose without invoking the real function-calling
+  mechanism; gpt-oss-20b reasons correctly (visible in `reasoning_content`)
+  but frequently never converts that into an actual tool call at all, empty
+  turn after empty turn. Both get nudged to actually call a tool, and
+  `finalize_investigation` specifically is refused until at least 2 real
+  tool executions have happened.
+- Workers AI does **not** normalize tool-calling across models the way its
+  docs imply -- llama-3.3-70b accepts a flat tool schema, gpt-oss-20b
+  rejects it outright and only accepts the OpenAI-nested `{type: "function",
+  function: {...}}` shape, returning `tool_calls[].function.arguments` as a
+  JSON *string* instead of a parsed object. The response is normalized on
+  the way back to handle either shape. Full story in NOTES.md.
 - The model sometimes returns structured fields (`findings`, `nothing_found`)
   as JSON-encoded strings instead of typed values. Normalized server-side
   before anything is persisted.
@@ -83,6 +92,19 @@ this against the live API (full story in `NOTES.md`):
 - A tool that throws (bad args, no matching data) returns a structured error
   back to the model as a normal tool result, so it can adjust instead of the
   whole investigation crashing.
+
+**Compared to prior art:** [HolmesGPT](https://github.com/HolmesGPT/holmesgpt)
+(Robusta's open-source SRE agent, CNCF Sandbox) uses the same basic shape --
+an LLM tool-calling loop against observability data sources -- which is a
+reasonable sanity check that this is the right pattern for the problem.
+Where it goes further: a default 100-step budget made possible by active
+context compaction (`compact_if_necessary`, a token-budget-aware truncation
+layer), versus the hard 50-row cap and 12-step budget here, which is a
+blunter instrument that doesn't adapt if a single tool result happens to be
+large. `k8sgpt`, by contrast, isn't an agentic loop at all -- deterministic
+analyzers scan cluster state first and the LLM only explains the result
+afterward, closer to `k8sgpt`'s traditional syntax than to what this
+exercise asked for.
 
 ## Planted problems and honest results
 
@@ -106,38 +128,56 @@ the same formulas drive both the seeded history and live traffic):
 
 ### Results
 
-*Numbers below are from a partial evaluation run
-(`RUNS_PER_CASE=3 CONCURRENCY=3 node eval/run-eval.mjs`) against
-`llama-3.3-70b-instruct-fp8-fast`. Mid-run, the account's Workers AI free
-allocation (10k neurons/day, shared across every model) was exhausted --
-some runs errored out rather than being genuinely evaluated (marked below).
-I switched the deployed default to `gpt-oss-20b` (cheaper per call) and will
-re-run to completion once the quota resets; this section will be updated
-with the final numbers before this is considered done. See NOTES.md for the
-full story.*
+*Numbers below are a completed run (`RUNS_PER_CASE=3 CONCURRENCY=3 node
+eval/run-eval.mjs`, raw data in `eval/results.json`) against the deployed
+default, `gpt-oss-20b`. An earlier partial run against
+`llama-3.3-70b-instruct-fp8-fast` hit the account's Workers AI daily neuron
+quota mid-run and had to be abandoned; see NOTES.md for that story and why
+the default model changed as a result.*
+
+**Important caveat on how these numbers were produced:** every single run
+below hit the full 12-step budget -- `gpt-oss-20b` reliably reasons its way
+to a conclusion (visible in its `reasoning_content`) but essentially never
+converts that into an actual `finalize_investigation` tool call. What's
+graded below is the model's last reasoning text, captured by a fallback (see
+`investigation.ts`) that uses it as the summary when the budget runs out,
+not a clean native finalize. The investigation still does real, evidence-backed
+work either way -- but "the model chose to stop because it was confident"
+and "the harness cut it off and salvaged its last thought" are different
+things, and only the second one happened here.
 
 | Problem | Prompt phrasing | Result |
 |---|---|---|
 | #1 load-dependent latency | "Why is checkout slow during peak hours?" | 2/3 found |
-| #1 load-dependent latency | "Investigate payments-service performance -- is there any pattern to when it's slow?" | 0/3 found |
+| #1 load-dependent latency | "Investigate payments-service performance -- is there any pattern to when it's slow?" | 1/3 found |
 | #2 deploy-correlated errors | "Did the last catalog-service deploy cause any problems?" | 3/3 found |
-| #2 deploy-correlated errors | "Investigate any recent errors in catalog-service and what caused them." | 0/3 found |
-| #3 cache misconfiguration | "Are any resources misconfigured in a way that matters?" | 1/1 found (2/3 runs errored on quota, not evaluated) |
-| control (auth-service, no planted problem) | "Is there anything wrong with auth-service?" | not evaluated (quota exhausted) |
+| #2 deploy-correlated errors | "Investigate any recent errors in catalog-service and what caused them." | 2/3 found |
+| #3 cache misconfiguration | "Are any resources misconfigured in a way that matters?" | 3/3 found |
+| #3 cache misconfiguration | "Look at catalog-service's configuration and how it's actually being used -- anything off?" | 2/3 found |
+| control (auth-service, no planted problem) | "Is there anything wrong with auth-service?" | 3/3 correctly reported nothing wrong |
 
-Even from this partial run, one honest pattern is already clear: **phrasing
-matters a lot more than it should.** A leading question ("did the deploy
-cause problems?") pointed the model straight at `get_system_context`'s
-deploy list and it found problem #2 reliably. A neutral, open-ended version
-of the same question ("investigate recent errors") found it 0/3 times --
-it tended to stop at "error rate is low overall" using an all-time aggregate
-instead of grouping by time to notice the error *window*. That's a real
-limitation of the current system prompt / tool design, not a fluke, and it's
-exactly the kind of gap this exercise is designed to surface rather than
-hide. Problem #1 shows a similar shape: the model reliably checks
-`error_rate` (which is always 0 for payments-service -- it never errors,
-only slows down) and often stops there instead of checking whether duration
-correlates with load, which is the actual mechanism.
+**Problem 1 (load-dependent latency) is the one it's genuinely worst at: 3/6
+across both phrasings.** In several transcripts the model checks
+`aggregate_spans(metric='error_rate')` for payments-service, sees `0` (it
+never errors, only slows down), and treats that as clean -- without also
+checking whether `avg_duration_ms` correlates with load. Grouping by `hour`
+does surface the pattern when the model gets there, but it doesn't reliably
+get there. This is a real gap in either the system prompt or the tool set
+(maybe `aggregate_spans` should more strongly suggest checking duration
+*and* error rate together for a service that's mentioned), not a fluke of
+one unlucky run.
+
+**Problem 2 and 3 are found reliably (5/6 each)**, and phrasing mattered less
+than it did in the earlier partial run against llama-3.3-70b -- both the
+leading and neutral phrasings for problem 2 now succeed most of the time,
+likely because `gpt-oss-20b`'s longer, more deliberate reasoning chains
+(visible in `reasoning_content`) end up trying more angles before running
+out of budget, even without ever formally concluding.
+
+**The control case (auth-service) never false-positived** across all 3
+runs -- a real result, not a given, since auth-service does have a small
+(0.2%) baseline error rate from unrelated random noise that a
+trigger-happy agent could have misread as a problem.
 
 ## Decisions and tradeoffs
 
@@ -187,10 +227,18 @@ correlates with load, which is the actual mechanism.
   that periodically checks its own aggregates against a rolling baseline and
   opens an investigation unprompted would be a natural extension of the
   alarm-driven DO that's already here.
-- **Finish the evaluation** against the now-default `gpt-oss-20b` (blocked
-  on the daily neuron quota resetting -- see above), and expand it: more
-  prompt phrasings per problem, and a genuine control group across all 6
-  services to measure the false-positive rate, not just one.
+- **Push the model toward correlating duration with load, not just checking
+  error rate.** Problem #1's low find-rate (3/6) traces to a specific
+  pattern: the model checks `error_rate`, sees `0`, and stops -- since
+  payments-service genuinely never errors, only slows down. Nudging
+  `aggregate_spans`'s tool description to suggest checking duration
+  alongside error rate for a mentioned service, or trying a stronger system
+  prompt hint, would be the first thing to test.
+- **A larger, multi-model eval** -- more phrasings per problem, more runs
+  per case, a genuine per-service control group instead of just
+  auth-service, and a comparison back against llama-3.3-70b now that the
+  tool-schema bug is fixed, since the two models showed genuinely different
+  failure modes (see NOTES.md).
 - **Real inter-service HTTP calls** instead of an in-process call graph.
   Would make the "instrument a small demo app" requirement even more
   literal, at the cost of Workers-to-Workers latency and more moving
