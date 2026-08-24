@@ -92,12 +92,22 @@ this against the live API (full story in `NOTES.md`):
 - The model sometimes returns structured fields (`findings`, `nothing_found`)
   as JSON-encoded strings instead of typed values. Normalized server-side
   before anything is persisted.
+- `finalize_investigation`'s cited `evidence_trace_ids` are checked against
+  D1 before being accepted -- the system prompt says findings must be
+  "grounded in evidence, not guesses," but that's an instruction, not an
+  enforcement; a cited trace_id that doesn't actually exist gets rejected
+  with a corrective nudge instead of trusted at face value.
 - Model calls are retried with backoff on transient failure; after 3 retries
   the investigation is marked `error` with the real error message preserved,
-  not silently dropped.
+  not silently dropped. Quota exhaustion specifically is detected and fails
+  immediately with a clear message instead of burning 3 pointless retries
+  first (verified: errors in <1s instead of ~15-20s).
 - A tool that throws (bad args, no matching data) returns a structured error
   back to the model as a normal tool result, so it can adjust instead of the
   whole investigation crashing.
+- Cumulative neuron cost (Workers AI's actual quota unit, not token count)
+  is tracked per investigation and shown in the chat UI, given how much this
+  build was shaped by hitting that quota unexpectedly.
 
 **Compared to prior art:** [HolmesGPT](https://github.com/HolmesGPT/holmesgpt)
 (Robusta's open-source SRE agent, CNCF Sandbox) uses the same basic shape --
