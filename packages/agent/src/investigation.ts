@@ -67,8 +67,9 @@ Your job: investigate the user's question and find the ROOT CAUSE, grounded in e
 Rules:
 - Call get_system_context first if you haven't already, to see the service topology, recent deploys, and configs.
 - Prefer aggregate_spans for trends/comparisons; use sample_spans or get_trace only to inspect concrete examples once you have a lead.
+- To correlate two things (e.g. "which service, during which hour"), pass BOTH dimensions to one aggregate_spans call via group_by -- e.g. group_by=["hour","service"]. Do not call it once per dimension and try to reconcile two separate results yourself; that wastes steps and is easy to get wrong.
 - Do not claim something is a root cause without having queried data that supports it.
-- You have a limited number of steps. Work efficiently -- don't repeat a query you've already run.
+- You have a HARD LIMIT of ${MAX_STEPS} steps total, and each step costs real money -- this is not a budget to spend fully by default. Most questions can be answered in 4-8 tool calls: orient, find the anomaly, confirm it with one more targeted query. The moment you have evidence that actually answers the question, stop gathering more and call finalize_investigation -- do not keep checking additional services "to be thorough" once you already have a confirmed answer.
 - When you are confident in your conclusion (or have run out of promising leads), call finalize_investigation exactly once with your findings. If you genuinely find nothing wrong, say so via nothing_found -- do not invent a problem.`;
 
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
@@ -81,9 +82,17 @@ interface Meta {
   stepCount: number;
   retries: number;
   realToolCalls: number;
+  nudgedToConclude: boolean;
   error?: string;
   findings?: unknown;
 }
+
+// Some models over-investigate: they keep finding new angles to check even
+// after they already have a confirmed answer, and never volunteer to stop
+// (see NOTES.md). Once this many real tool calls have happened, inject one
+// explicit "you may have enough already" reminder -- just once, so it reads
+// as a nudge rather than nagging every subsequent step.
+const REAL_TOOL_CALLS_SUGGEST_CONCLUDING = 6;
 
 /** The model sometimes returns findings/booleans JSON-encoded as strings
  * instead of the actual typed value the schema asked for. Coerce defensively
@@ -139,6 +148,7 @@ export class Investigation {
         stepCount: 0,
         retries: 0,
         realToolCalls: 0,
+        nudgedToConclude: false,
       };
       const messages: ChatMessage[] = [
         { role: "system", content: SYSTEM_PROMPT },
@@ -256,6 +266,15 @@ export class Investigation {
       messages.push({
         role: "user",
         content: `Tool ${call.name} returned:\n${JSON.stringify(toolResult)}\n\nContinue the investigation.`,
+      });
+    }
+
+    if (meta.status === "running" && !meta.nudgedToConclude && meta.realToolCalls >= REAL_TOOL_CALLS_SUGGEST_CONCLUDING) {
+      meta.nudgedToConclude = true;
+      messages.push({
+        role: "user",
+        content:
+          "You've now made several tool calls. If you already have evidence that answers the question, stop investigating further angles and call finalize_investigation now -- don't keep checking additional services just to be thorough once you have a confirmed answer.",
       });
     }
 

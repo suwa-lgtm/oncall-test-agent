@@ -55,20 +55,46 @@ eval run every single case hit the full 12-step budget for exactly this
 reason: the model reasons its way to something correct but essentially
 never converts it into a real `finalize_investigation` call.
 
+Reading actual eval transcripts turned up a third, opposite-looking symptom
+of the same root problem -- the model not managing its own loop: in a run
+that *did* pass, 11 of 12 steps were real tool calls, and by step 6 it
+already had a complete answer (payments-service duration confirmed
+correlated with load, error rate 0, hourly counts checked). It just kept
+going -- checking auth-service, inventory-db, catalog-service, none of which
+were relevant -- and never once attempted `finalize_investigation`, clean or
+narrated. It has no sense of "I already answered this." In a different run
+that *failed*, the model found the real signal early (`avg_duration_ms`
+grouped by `hour` showed a clear spike) but then, trying to pin down which
+service was responsible, could only group by one dimension at a time --
+grouping by `service` alone lost the hour context and returned a misleading
+all-time average, and it burned 5 steps in text trying to reconcile two
+aggregates it couldn't actually cross-reference, instead of reaching for
+`since_ms`/`until_ms` to just narrow the time window directly.
+
 **What changed:** `finalize_investigation` is refused until at least 2 real
 tool executions have happened server-side (`meta.realToolCalls`, incremented
 only when a tool genuinely runs), with an escape valve near the step budget
 so it can't get stuck forever. `reasoning_content` is surfaced as a fallback
 when `content` is empty, so an empty-looking turn isn't just silently
-dropped. And when the step budget does run out, the investigation's
-`summary` now falls back to the model's last real reasoning text instead of
-a generic "ran out of steps" message -- so a budget cutoff doesn't erase
-work the model actually did. Separately, structured fields
-(`finalize_investigation`'s `findings`, `nothing_found`) sometimes come back
-JSON-encoded as strings instead of the typed values the schema asked for
-(`"nothing_found": "false"` is truthy in JS -- a real latent bug); that's
-now coerced server-side before anything is persisted, so nothing downstream
-has to guess.
+dropped. When the step budget does run out, the investigation's `summary`
+now falls back to the model's last real reasoning text instead of a generic
+"ran out of steps" message -- so a budget cutoff doesn't erase work the
+model actually did. For the over-investigation symptom: the system prompt
+now states the step budget explicitly and says most questions need only
+4-8 calls, and a one-time nudge fires once 6 real tool calls have happened,
+telling the model to stop gathering "for thoroughness" if it already has a
+confirmed answer. For the reconciliation-deadlock symptom: `aggregate_spans`
+now accepts up to 2 `group_by` dimensions in one call (e.g.
+`["hour","service"]`) instead of exactly one, so correlating two things
+doesn't require two separate queries and a mental join the model turned out
+to be bad at. I verified the new multi-dimension SQL directly against D1 (it
+correctly surfaces `payments-service` at ~1895ms average during a real peak
+hour, in one query) but haven't yet observed the fix live end-to-end --
+the eval quota ran out again before I could re-run it. Separately,
+structured fields (`finalize_investigation`'s `findings`, `nothing_found`)
+sometimes come back JSON-encoded as strings instead of the typed values the
+schema asked for (`"nothing_found": "false"` is truthy in JS -- a real
+latent bug); that's now coerced server-side before anything is persisted.
 
 ## 3. The free Workers AI quota is shared across every model on the account
 

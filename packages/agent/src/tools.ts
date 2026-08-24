@@ -43,15 +43,20 @@ export const TOOL_DEFS: ToolDef[] = [
   {
     name: "aggregate_spans",
     description:
-      "Run an aggregation over the spans table -- count, average duration, max duration, or error rate -- optionally grouped by service/operation/status/hour, with filters. This is the primary way to find patterns across a dataset far too large to read span-by-span. Always prefer this over sample_spans when you want a trend or comparison rather than examples.",
+      "Run an aggregation over the spans table -- count, average duration, max duration, or error rate -- with filters, optionally grouped by up to 2 dimensions at once (service/operation/status/hour). This is the primary way to find patterns across a dataset far too large to read span-by-span. Always prefer this over sample_spans when you want a trend or comparison rather than examples. Combine dimensions to correlate, e.g. group_by=['hour','service'] answers 'which service is slow, and during which hour' in one call -- do not call this twice (once per dimension) and try to reconcile the two results yourself.",
     parameters: {
       type: "object",
       properties: {
         metric: { type: "string", enum: ["count", "avg_duration_ms", "max_duration_ms", "error_rate"] },
-        group_by: { type: "string", enum: ["none", "service", "operation", "status", "hour"] },
+        group_by: {
+          type: "array",
+          items: { type: "string", enum: ["service", "operation", "status", "hour"] },
+          maxItems: 2,
+          description: "0, 1, or 2 dimensions. Omit or leave empty for a single overall number.",
+        },
         filters: FILTER_SCHEMA,
       },
-      required: ["metric", "group_by"],
+      required: ["metric"],
     },
   },
   {
@@ -163,8 +168,7 @@ const METRIC_SQL: Record<string, string> = {
   error_rate: "CAST(SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS REAL) / COUNT(*)",
 };
 
-const GROUP_BY_SQL: Record<string, string | null> = {
-  none: null,
+const GROUP_BY_COLUMN: Record<string, string> = {
   service: "service",
   operation: "operation",
   status: "status",
@@ -173,28 +177,41 @@ const GROUP_BY_SQL: Record<string, string | null> = {
 
 async function aggregateSpans(
   db: D1Database,
-  args: { metric: string; group_by: string; filters?: Filters }
+  args: { metric: string; group_by?: string[]; filters?: Filters }
 ) {
   const metricSql = METRIC_SQL[args.metric];
   if (!metricSql) throw new ToolError(`unknown metric '${args.metric}'. valid: ${Object.keys(METRIC_SQL).join(", ")}`);
-  if (!(args.group_by in GROUP_BY_SQL))
-    throw new ToolError(`unknown group_by '${args.group_by}'. valid: ${Object.keys(GROUP_BY_SQL).join(", ")}`);
 
-  const groupSql = GROUP_BY_SQL[args.group_by];
+  const dims = [...new Set(args.group_by ?? [])];
+  if (dims.length > 2) throw new ToolError("group_by supports at most 2 dimensions");
+  for (const d of dims) {
+    if (!(d in GROUP_BY_COLUMN))
+      throw new ToolError(`unknown group_by dimension '${d}'. valid: ${Object.keys(GROUP_BY_COLUMN).join(", ")}`);
+  }
+
   const { where, binds } = whereClause(args.filters);
-  const selectGroup = groupSql ? `${groupSql} as group_key, ` : "";
-  const groupClause = groupSql ? `GROUP BY group_key ORDER BY value DESC LIMIT 400` : "";
 
-  const sql = `SELECT ${selectGroup}${metricSql} as value FROM spans ${where} ${groupClause}`.trim();
+  if (dims.length === 0) {
+    const sql = `SELECT ${metricSql} as value FROM spans ${where}`.trim();
+    const row = await db.prepare(sql).bind(...binds).first();
+    return { metric: args.metric, value: (row as any)?.value ?? null };
+  }
+
+  const selectCols = dims.map((d, i) => `${GROUP_BY_COLUMN[d]} as g${i}`).join(", ");
+  const groupCols = dims.map((_, i) => `g${i}`).join(", ");
+  const sql =
+    `SELECT ${selectCols}, ${metricSql} as value FROM spans ${where} GROUP BY ${groupCols} ORDER BY value DESC LIMIT 400`.trim();
   const result = await db.prepare(sql).bind(...binds).all();
-  if (!groupSql) return { metric: args.metric, value: (result.results[0] as any)?.value ?? null };
   return {
     metric: args.metric,
-    group_by: args.group_by,
-    rows: result.results.map((r: any) => ({
-      group: args.group_by === "hour" ? new Date(r.group_key * 3600000).toISOString() : r.group_key,
-      value: r.value,
-    })),
+    group_by: dims,
+    rows: result.results.map((r: any) => {
+      const group: Record<string, unknown> = {};
+      dims.forEach((d, i) => {
+        group[d] = d === "hour" ? new Date(r[`g${i}`] * 3600000).toISOString() : r[`g${i}`];
+      });
+      return { group, value: r.value };
+    }),
   };
 }
 

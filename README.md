@@ -58,7 +58,7 @@ dataset (~150k+ spans) is far too large for one context window:
 | Tool | Purpose |
 |---|---|
 | `get_system_context` | Service topology, deploy history, resource configs, and the actual telemetry time range -- always called first to orient. |
-| `aggregate_spans` | count / avg / max duration / error rate, optionally grouped by service, operation, status, or hour. The primary way to find a pattern across the whole dataset. |
+| `aggregate_spans` | count / avg / max duration / error rate, optionally grouped by up to 2 of service, operation, status, hour at once (e.g. `["hour","service"]` to correlate "which service, during which hour" in one call). The primary way to find a pattern across the whole dataset. |
 | `sample_spans` | Up to 50 raw rows for close reading, ordered by newest / slowest / random. Capped on purpose -- it cannot be used to read the dataset. |
 | `get_trace` | Every span for one trace_id, to follow a specific lead end to end. |
 | `finalize_investigation` | Submits structured findings and ends the investigation. Refused (see below) until real evidence has actually been gathered. |
@@ -77,6 +77,12 @@ this against the live API (full story in `NOTES.md`):
   turn after empty turn. Both get nudged to actually call a tool, and
   `finalize_investigation` specifically is refused until at least 2 real
   tool executions have happened.
+- A related but opposite symptom: the model can also *over*-investigate --
+  reading real transcripts showed a run that already had a confirmed answer
+  by step 6 but kept checking unrelated services through step 12, never
+  attempting to finalize at all. The system prompt now states the step
+  budget explicitly and a one-time nudge fires once 6 real tool calls have
+  happened, telling it to stop once it already has an answer.
 - Workers AI does **not** normalize tool-calling across models the way its
   docs imply -- llama-3.3-70b accepts a flat tool schema, gpt-oss-20b
   rejects it outright and only accepts the OpenAI-nested `{type: "function",
@@ -179,6 +185,15 @@ runs -- a real result, not a given, since auth-service does have a small
 (0.2%) baseline error rate from unrelated random noise that a
 trigger-happy agent could have misread as a problem.
 
+**These numbers predate two later fixes** (multi-dimension `aggregate_spans`
+grouping, and a nudge to stop over-investigating once there's a confirmed
+answer -- see NOTES.md) made specifically to address the problem #1 failure
+pattern above. Both are verified correct in isolation (the new SQL was
+checked directly against D1) but not yet re-run through the full eval end
+to end -- the daily neuron quota ran out again before that was possible.
+Re-running `eval/run-eval.mjs` after a quota reset, to see whether the
+problem #1 pass rate actually improves, is the immediate next step.
+
 ## Decisions and tradeoffs
 
 - **D1 (SQLite) over KV/R2 for telemetry.** The core investigative move here
@@ -227,13 +242,10 @@ trigger-happy agent could have misread as a problem.
   that periodically checks its own aggregates against a rolling baseline and
   opens an investigation unprompted would be a natural extension of the
   alarm-driven DO that's already here.
-- **Push the model toward correlating duration with load, not just checking
-  error rate.** Problem #1's low find-rate (3/6) traces to a specific
-  pattern: the model checks `error_rate`, sees `0`, and stops -- since
-  payments-service genuinely never errors, only slows down. Nudging
-  `aggregate_spans`'s tool description to suggest checking duration
-  alongside error rate for a mentioned service, or trying a stronger system
-  prompt hint, would be the first thing to test.
+- **Re-run the eval against the multi-dimension `group_by` and
+  stop-over-investigating fixes** (both landed after the results above --
+  see the caveat in "Results") to confirm they actually move problem #1's
+  pass rate, not just that they're correct in isolation.
 - **A larger, multi-model eval** -- more phrasings per problem, more runs
   per case, a genuine per-service control group instead of just
   auth-service, and a comparison back against llama-3.3-70b now that the
