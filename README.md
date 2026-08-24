@@ -52,6 +52,16 @@ progress regardless. Reopen `/api/investigations/:id` (the chat UI does this
 via a client-side history list) and the full transcript, including whatever
 happened while you were gone, is right there.
 
+A finished investigation can also be **followed up on** rather than only
+restarted: `POST /api/investigations/:id/continue` appends a new user
+message to that same Durable Object's conversation and resumes the loop, so
+the model sees everything it already found (every prior tool call and
+result) as context, instead of re-investigating from zero. The follow-up
+still gets a fresh step budget and has to earn its way back to
+`finalize_investigation` -- it doesn't inherit the previous round's
+evidence count for free. The chat UI's "+ New" button is the explicit way
+to start a genuinely separate investigation instead.
+
 **The tools** (`packages/agent/src/tools.ts`) exist specifically because the
 dataset (~150k+ spans) is far too large for one context window:
 
