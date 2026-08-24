@@ -99,7 +99,12 @@ export const TOOL_DEFS: ToolDef[] = [
               service: { type: "string" },
               confidence: { type: "string", enum: ["low", "medium", "high"] },
               evidence: { type: "string", description: "what data you looked at that supports this" },
-              evidence_trace_ids: { type: "array", items: { type: "string" } },
+              evidence_trace_ids: {
+                type: "array",
+                items: { type: "string" },
+                description:
+                  "Only trace_ids you actually saw in a get_trace or sample_spans result -- these are checked against real data. Omit if you don't have a specific one; do not guess.",
+              },
             },
             required: ["title", "confidence", "evidence"],
           },

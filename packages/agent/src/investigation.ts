@@ -15,6 +15,7 @@ export interface Env {
 const MODEL = "@cf/openai/gpt-oss-20b";
 const MAX_STEPS = 12;
 const MAX_RETRIES_PER_STEP = 3;
+const QUOTA_ERROR_RE = /daily free allocation|10,?000 neurons/i;
 
 // Workers AI does not normalize tool-calling across models the way its docs
 // imply. llama-3.3-70b accepts a flat {name, description, parameters} tool
@@ -83,6 +84,7 @@ interface Meta {
   retries: number;
   realToolCalls: number;
   nudgedToConclude: boolean;
+  neuronsUsed: number;
   error?: string;
   findings?: unknown;
 }
@@ -110,6 +112,27 @@ function normalizeFindings(raw: any): any {
   if (!Array.isArray(out.findings)) out.findings = [];
   if (typeof out.nothing_found === "string") out.nothing_found = out.nothing_found === "true";
   return out;
+}
+
+function collectCitedTraceIds(findings: any): string[] {
+  const ids = new Set<string>();
+  for (const f of findings?.findings ?? []) {
+    for (const id of f?.evidence_trace_ids ?? []) {
+      if (typeof id === "string" && id) ids.add(id);
+    }
+  }
+  return [...ids];
+}
+
+/** The model can cite a trace_id as "evidence" that it never actually
+ * looked up -- a plausible-looking guess rather than something it read via
+ * get_trace/sample_spans. Cheap to check against D1 directly rather than
+ * just trusting the claim. */
+async function findInvalidTraceIds(db: D1Database, traceIds: string[]): Promise<string[]> {
+  const placeholders = traceIds.map(() => "?").join(",");
+  const result = await db.prepare(`SELECT DISTINCT trace_id FROM spans WHERE trace_id IN (${placeholders})`).bind(...traceIds).all();
+  const found = new Set((result.results as any[]).map((r) => r.trace_id));
+  return traceIds.filter((id) => !found.has(id));
 }
 
 export class Investigation {
@@ -149,6 +172,7 @@ export class Investigation {
         retries: 0,
         realToolCalls: 0,
         nudgedToConclude: false,
+        neuronsUsed: 0,
       };
       const messages: ChatMessage[] = [
         { role: "system", content: SYSTEM_PROMPT },
@@ -201,10 +225,18 @@ export class Investigation {
     try {
       raw = await this.env.AI.run(MODEL, { messages, tools: OPENAI_TOOL_DEFS } as any);
     } catch (err) {
+      const message = (err as Error)?.message ?? String(err);
+      const isQuotaError = QUOTA_ERROR_RE.test(message);
       meta.retries += 1;
-      if (meta.retries > MAX_RETRIES_PER_STEP) {
+      // Quota exhaustion won't clear in the next few seconds -- retrying is
+      // just a slower way to arrive at the same failure, so fail fast with a
+      // message that actually explains what happened instead of a raw
+      // AiError string after 3 pointless retries.
+      if (isQuotaError || meta.retries > MAX_RETRIES_PER_STEP) {
         meta.status = "error";
-        meta.error = `model call failed after ${MAX_RETRIES_PER_STEP} retries: ${(err as Error).message}`;
+        meta.error = isQuotaError
+          ? "Daily Workers AI quota reached for this account (10,000 neurons/day, shared across every model). Resets roughly 24h after it was first hit -- try again later."
+          : `model call failed after ${MAX_RETRIES_PER_STEP} retries: ${message}`;
         await this.save(meta, messages);
         return;
       }
@@ -213,6 +245,7 @@ export class Investigation {
       return;
     }
     meta.retries = 0;
+    meta.neuronsUsed += raw?.usage?.neurons ?? 0;
 
     const { text, toolCalls } = extractModelResult(raw);
 
@@ -249,8 +282,22 @@ export class Investigation {
           });
           continue;
         }
+
+        const normalized = normalizeFindings(call.arguments);
+        const citedTraceIds = collectCitedTraceIds(normalized);
+        const invalidTraceIds = citedTraceIds.length
+          ? await findInvalidTraceIds(this.env.DB, citedTraceIds)
+          : [];
+        if (invalidTraceIds.length > 0 && meta.stepCount < MAX_STEPS - 1) {
+          messages.push({
+            role: "user",
+            content: `finalize_investigation cited evidence_trace_ids that don't exist in the data: ${invalidTraceIds.join(", ")}. Only cite trace_ids you actually got back from get_trace or sample_spans -- do not invent or guess one. Omit evidence_trace_ids for a finding if you don't have a real one, then call finalize_investigation again.`,
+          });
+          continue;
+        }
+
         meta.status = "done";
-        meta.findings = normalizeFindings(call.arguments);
+        meta.findings = normalized;
         break;
       }
 

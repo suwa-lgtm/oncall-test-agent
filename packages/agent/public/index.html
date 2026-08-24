@@ -66,7 +66,7 @@
 <main>
   <header>
     <h1>Infra Investigator <span id="status" class="status-pill" style="display:none"></span></h1>
-    <p>Ask about the demo system (api-gateway, auth-service, catalog-service, payments-service, inventory-db, users-db).</p>
+    <p>Ask about the demo system (api-gateway, auth-service, catalog-service, payments-service, inventory-db, users-db). <span id="neurons"></span></p>
   </header>
   <div id="transcript"><div class="empty">Start an investigation below, or pick one from the sidebar.</div></div>
   <footer>
@@ -92,6 +92,7 @@ const formEl = document.getElementById('form');
 const promptEl = document.getElementById('prompt');
 const submitEl = document.getElementById('submit');
 const examplesEl = document.getElementById('examples');
+const neuronsEl = document.getElementById('neurons');
 
 let currentId = null;
 let pollTimer = null;
@@ -178,6 +179,9 @@ async function poll() {
   if (!res.ok) return;
   const data = await res.json();
   setStatus(data.meta.status);
+  neuronsEl.textContent = typeof data.meta.neuronsUsed === 'number'
+    ? '· ' + data.meta.neuronsUsed.toFixed(1) + ' neurons used'
+    : '';
   renderTranscript(data.messages, data.meta.findings, data.meta);
   if (data.meta.status !== 'running') {
     clearInterval(pollTimer);
