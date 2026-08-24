@@ -122,7 +122,7 @@ function renderHistory() {
   }
 }
 
-examplesEl.innerHTML = EXAMPLES.map(e => \`<button type="button">\${e}</button>\`).join('');
+examplesEl.innerHTML = EXAMPLES.map(e => `<button type="button">${e}</button>`).join('');
 examplesEl.querySelectorAll('button').forEach((b, i) => b.onclick = () => { promptEl.value = EXAMPLES[i]; });
 
 function setStatus(status) {
@@ -145,22 +145,22 @@ function renderTranscript(messages, findings, meta) {
     else if (m.role === 'assistant' && text.startsWith('Calling tool')) { cls = 'tool-call'; label = 'tool call'; }
     else { cls = 'assistant'; label = 'agent'; }
     div.className = 'msg ' + cls;
-    div.innerHTML = \`<div class="role">\${label}</div><div class="bubble"></div>\`;
+    div.innerHTML = `<div class="role">${label}</div><div class="bubble"></div>`;
     div.querySelector('.bubble').textContent = text;
     transcriptEl.appendChild(div);
   }
   if (findings) {
     const div = document.createElement('div');
     div.className = 'findings';
-    const items = (findings.findings || []).map(f => \`
+    const items = (findings.findings || []).map(f => `
       <div class="finding-item">
-        <div class="title">\${f.title || ''}</div>
-        <div class="meta">\${f.service || ''} \${f.confidence ? '&middot; confidence: ' + f.confidence : ''}</div>
-        <div class="evidence">\${f.evidence || ''}</div>
-      </div>\`).join('');
-    div.innerHTML = \`<h3>Findings</h3><div>\${findings.summary || ''}</div>\${items}
-      \${findings.nothing_found ? '<div class="meta" style="margin-top:8px">No problems found.</div>' : ''}
-      \${findings.budget_exhausted ? '<div class="meta" style="margin-top:8px">Stopped: ran out of step budget before finalizing.</div>' : ''}\`;
+        <div class="title">${f.title || ''}</div>
+        <div class="meta">${f.service || ''} ${f.confidence ? '&middot; confidence: ' + f.confidence : ''}</div>
+        <div class="evidence">${f.evidence || ''}</div>
+      </div>`).join('');
+    div.innerHTML = `<h3>Findings</h3><div>${findings.summary || ''}</div>${items}
+      ${findings.nothing_found ? '<div class="meta" style="margin-top:8px">No problems found.</div>' : ''}
+      ${findings.budget_exhausted ? '<div class="meta" style="margin-top:8px">Stopped: ran out of step budget before finalizing.</div>' : ''}`;
     transcriptEl.appendChild(div);
   }
   if (meta && meta.status === 'error') {
