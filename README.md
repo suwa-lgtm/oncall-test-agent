@@ -48,9 +48,18 @@ holds the conversation, calls Workers AI with 5 tools, executes whichever
 tool the model calls, appends the result, and repeats -- driven by
 `state.storage.setAlarm()`, not by an open HTTP connection. Start an
 investigation, close the tab: the DO keeps firing its own alarm and making
-progress regardless. Reopen `/api/investigations/:id` (the chat UI does this
-via a client-side history list) and the full transcript, including whatever
-happened while you were gone, is right there.
+progress regardless. Reopen `/api/investigations/:id` and the full
+transcript, including whatever happened while you were gone, is right
+there.
+
+Each investigation's conversation lives in its own DO's private storage --
+correct for that conversation, but un-enumerable without already knowing
+its id, so there's a separate `investigation_index` table in D1 that
+`Investigation.save()` upserts into as a best-effort side effect of every
+state change (never allowed to fail the actual investigation if D1 hiccups).
+`GET /api/investigations` lists recent investigations straight from it, and
+the chat UI's sidebar reads from that instead of `localStorage` -- durable
+and visible across browsers/devices, not just whoever's tab started it.
 
 A finished investigation can also be **followed up on** rather than only
 restarted: `POST /api/investigations/:id/continue` appends a new user
