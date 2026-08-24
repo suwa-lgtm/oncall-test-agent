@@ -7,9 +7,13 @@ Three things that broke or surprised me while building this, and what changed as
 I built and tested the agent loop against `llama-3.3-70b-instruct-fp8-fast`
 first: flat `{name, description, parameters}` tool definitions, and a
 response shape with a convenient top-level `{response, tool_calls}`. It
-worked well. After exhausting that model's neuron budget (see #3) I switched
-the default to `gpt-oss-20b` -- a straightforward one-line model swap, or so
-I assumed. Every single call immediately failed:
+worked well. After exhausting that model's neuron budget -- Workers AI's
+10,000/day free allocation turned out to be shared across every model on the
+account, not per-model, which I only confirmed by hitting three different
+candidate models directly via the REST API and getting the identical quota
+error from all three -- I switched the default to `gpt-oss-20b`, a
+straightforward one-line model swap, or so I assumed. Every single call
+immediately failed:
 
 ```
 AiError: Invalid input (code: 8001)
@@ -96,32 +100,42 @@ sometimes come back JSON-encoded as strings instead of the typed values the
 schema asked for (`"nothing_found": "false"` is truthy in JS -- a real
 latent bug); that's now coerced server-side before anything is persisted.
 
-## 3. The free Workers AI quota is shared across every model on the account
+## 3. The chat UI's entire script had a syntax error -- since the first commit
 
-Requirement 1 says the free tier is enough, and for a single investigation
-it is -- but the 10,000 neurons/day allocation is spent by *any* model you
-call, not per-model. Between manual testing and running the evaluation
-harness against the live agent, I burned through the entire daily
-allocation and got:
+This is the one that stings. Every template literal in
+`packages/agent/public/index.html` had escaped backtick and dollar-sign
+characters -- `` \` `` and `\$` -- instead of literal ones. That's valid
+inside a JS string being *authored* (e.g. if I'd been building this file's
+content as a string within another script), but it's flatly wrong in the
+actual static file that ships to the browser: a stray backslash before a
+backtick is a syntax error that fails the whole `<script>` block, not just
+that one line.
 
-```
-you have used up your daily free allocation of 10,000 neurons, please
-upgrade to Cloudflare's Workers Paid plan if you would like to continue
-usage.
-```
+The practical effect: no event listeners ever bound. Clicking "Investigate"
+did nothing but fall through to the browser's native form submission
+(a real page navigation, since the form has no `action`/`method` set) --
+which looks exactly like "I typed something and nothing happened." This had
+been broken since the file was first written, through every deploy, through
+the entire eval run. It surfaced when the user reported "the chat doesn't
+work at all," and I initially misdiagnosed it as resource contention from a
+concurrent eval harness run -- a plausible-sounding explanation that
+happened to be sitting right there, which I accepted without checking the
+one thing that would have actually proven it: whether the script parses.
 
-I initially assumed switching to a smaller model would unblock things
-immediately -- it didn't. I confirmed the quota is account-wide, not
-model-scoped, by hitting three different candidate models directly via the
-Workers AI REST API and getting the identical quota error from all three.
+I only caught the real cause later, when a *second*, unrelated report of
+"no response" made me stop trusting my own backend-only testing. Every
+verification up to that point had been `curl` against the HTTP API directly
+-- which works fine, because the backend was never the problem -- and never
+once exercised the actual browser-parsed script. `node --check` on the
+extracted `<script>` contents caught it in seconds once I finally thought to
+look.
 
-**What changed:** switched the default model to `gpt-oss-20b` (smaller,
-purpose-built for tool use) so future usage stretches further within the
-daily allocation -- which is what surfaced note #1 above, since it turned
-out not to be a drop-in replacement. Also rewrote the eval harness
-(`eval/run-eval.mjs`) to detect this specific error and abort early instead
-of burning through remaining test cases against a dead API, and to write
-results incrementally so a run that gets cut off mid-batch doesn't lose what
-it already collected -- which is exactly what happened to the first eval
-run, and why the results in the README are from a second, later run after
-the quota reset and the schema bug was fixed.
+**What changed:** stripped the erroneous escaping from every template
+literal (`` \` `` -> `` ` ``, `\$` -> `$`). No browser extension was
+available to verify in a real browser this session, so I confirmed the fix
+functionally with a `jsdom` simulation of the actual submit -> poll ->
+render flow instead of trusting a syntax check alone -- it now correctly
+renders both a normal transcript and an error card end to end. The bigger
+lesson: "the API works" and "the product works" are different claims, and
+I'd been quietly treating the first as proof of the second for most of this
+build.
