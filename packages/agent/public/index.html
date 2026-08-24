@@ -15,6 +15,7 @@
     width: 260px; border-right: 1px solid #26262e; padding: 12px; overflow-y: auto; flex-shrink: 0;
   }
   aside h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: #8a8a99; margin: 4px 0 12px; }
+  #newBtn { background: #1c1c24; color: #b7b7c4; font-weight: 600; text-transform: none; letter-spacing: normal; font-size: 11px; padding: 3px 8px; border-radius: 6px; border: none; cursor: pointer; }
   .hist-item {
     padding: 8px 10px; border-radius: 8px; cursor: pointer; font-size: 13px; margin-bottom: 4px;
     color: #c7c7d1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -60,7 +61,7 @@
 </head>
 <body>
 <aside>
-  <h2>Investigations</h2>
+  <h2>Investigations <button id="newBtn" type="button" style="float:right">+ New</button></h2>
   <div id="history"></div>
 </aside>
 <main>
@@ -96,6 +97,19 @@ const neuronsEl = document.getElementById('neurons');
 
 let currentId = null;
 let pollTimer = null;
+
+document.getElementById('newBtn').onclick = () => {
+  currentId = null;
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  renderHistory();
+  transcriptEl.innerHTML = '<div class="empty">Start an investigation below, or pick one from the sidebar.</div>';
+  statusEl.style.display = 'none';
+  neuronsEl.textContent = '';
+  submitEl.disabled = false;
+  promptEl.value = '';
+  promptEl.placeholder = 'e.g. Why is checkout slow during peak hours?';
+  promptEl.focus();
+};
 
 function loadHistory() {
   try { return JSON.parse(localStorage.getItem('investigations') || '[]'); } catch { return []; }
@@ -187,6 +201,7 @@ async function poll() {
     clearInterval(pollTimer);
     pollTimer = null;
     submitEl.disabled = false;
+    promptEl.placeholder = 'Ask a follow-up (or click + New to start a different investigation)';
   }
 }
 
@@ -204,20 +219,26 @@ formEl.addEventListener('submit', async (e) => {
   const prompt = promptEl.value.trim();
   if (!prompt) return;
   submitEl.disabled = true;
-  const res = await fetch('/api/investigations', {
+
+  // A currentId with a finished investigation means this is a follow-up on
+  // the same conversation, not a new one -- the agent keeps everything it
+  // already found. openInvestigation() resumes polling either way, since
+  // the DO's status flips back to "running" as soon as /continue succeeds.
+  const url = currentId ? '/api/investigations/' + currentId + '/continue' : '/api/investigations';
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ prompt }),
   });
   const data = await res.json();
   if (!res.ok) {
-    alert(data.error || 'failed to start investigation');
+    alert(data.error || 'failed to submit');
     submitEl.disabled = false;
     return;
   }
   promptEl.value = '';
-  addToHistory(data.id, prompt);
-  openInvestigation(data.id);
+  if (!currentId) addToHistory(data.id, prompt);
+  openInvestigation(currentId || data.id);
 });
 
 renderHistory();

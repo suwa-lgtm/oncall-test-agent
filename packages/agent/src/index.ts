@@ -32,6 +32,26 @@ export default {
       return Response.json({ id, ...(data as object) }, { status: resp.status });
     }
 
+    const continueMatch = url.pathname.match(/^\/api\/investigations\/([a-zA-Z0-9-]+)\/continue$/);
+    if (continueMatch && req.method === "POST") {
+      let body: { prompt?: string };
+      try {
+        body = await req.json();
+      } catch {
+        return Response.json({ error: "expected JSON body with a 'prompt' field" }, { status: 400 });
+      }
+      const prompt = (body.prompt ?? "").trim();
+      if (!prompt) return Response.json({ error: "prompt is required" }, { status: 400 });
+      if (prompt.length > 2000) return Response.json({ error: "prompt too long" }, { status: 400 });
+
+      const resp = await idStub(env, continueMatch[1]).fetch("https://investigation/continue", {
+        method: "POST",
+        body: JSON.stringify({ prompt }),
+      });
+      const respBody = await resp.text();
+      return new Response(respBody, { status: resp.status, headers: { "content-type": "application/json" } });
+    }
+
     const stateMatch = url.pathname.match(/^\/api\/investigations\/([a-zA-Z0-9-]+)$/);
     if (stateMatch && req.method === "GET") {
       const resp = await idStub(env, stateMatch[1]).fetch("https://investigation/state");

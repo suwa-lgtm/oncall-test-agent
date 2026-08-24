@@ -183,6 +183,41 @@ export class Investigation {
       return Response.json({ meta });
     }
 
+    if (url.pathname === "/continue" && req.method === "POST") {
+      const meta = await this.loadMeta();
+      if (!meta) return new Response("not found", { status: 404 });
+      if (meta.status === "running") {
+        return Response.json(
+          { error: "investigation is still running -- wait for it to finish before following up" },
+          { status: 409 }
+        );
+      }
+
+      const { prompt } = (await req.json()) as { prompt: string };
+      if (!prompt?.trim()) return Response.json({ error: "prompt is required" }, { status: 400 });
+
+      const messages = await this.loadMessages();
+      messages.push({ role: "user", content: prompt.trim() });
+
+      // A follow-up is a new round of work on the same conversation: the
+      // model keeps everything it already found (full messages history),
+      // but gets a fresh step budget and has to earn its way back to
+      // finalize_investigation rather than inheriting the previous round's
+      // tool-call count. neuronsUsed stays cumulative across the whole
+      // investigation, not reset per round.
+      meta.status = "running";
+      meta.stepCount = 0;
+      meta.retries = 0;
+      meta.realToolCalls = 0;
+      meta.nudgedToConclude = false;
+      meta.findings = undefined;
+      meta.error = undefined;
+
+      await this.save(meta, messages);
+      await this.ctx.storage.setAlarm(Date.now());
+      return Response.json({ meta });
+    }
+
     if (url.pathname === "/state" && req.method === "GET") {
       const meta = await this.loadMeta();
       if (!meta) return new Response("not found", { status: 404 });
