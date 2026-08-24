@@ -26,10 +26,20 @@ export default {
       const id = crypto.randomUUID();
       const resp = await idStub(env, id).fetch("https://investigation/start", {
         method: "POST",
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({ prompt, id }),
       });
       const data = await resp.json();
       return Response.json({ id, ...(data as object) }, { status: resp.status });
+    }
+
+    if (url.pathname === "/api/investigations" && req.method === "GET") {
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? "50"), 1), 200);
+      const result = await env.DB.prepare(
+        "SELECT id, prompt, status, created_at_ms, updated_at_ms, step_count, neurons_used, findings_summary, nothing_found, error FROM investigation_index ORDER BY created_at_ms DESC LIMIT ?"
+      )
+        .bind(limit)
+        .all();
+      return Response.json({ investigations: result.results });
     }
 
     const continueMatch = url.pathname.match(/^\/api\/investigations\/([a-zA-Z0-9-]+)\/continue$/);

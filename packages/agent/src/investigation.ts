@@ -76,6 +76,7 @@ Rules:
 type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
 interface Meta {
+  id: string;
   prompt: string;
   status: "running" | "done" | "error";
   createdAtMs: number;
@@ -135,6 +136,36 @@ async function findInvalidTraceIds(db: D1Database, traceIds: string[]): Promise<
   return traceIds.filter((id) => !found.has(id));
 }
 
+async function upsertIndex(db: D1Database, meta: Meta): Promise<void> {
+  const findings = meta.findings as any;
+  await db
+    .prepare(
+      `INSERT INTO investigation_index (id, prompt, status, created_at_ms, updated_at_ms, step_count, neurons_used, findings_summary, nothing_found, error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         status = excluded.status,
+         updated_at_ms = excluded.updated_at_ms,
+         step_count = excluded.step_count,
+         neurons_used = excluded.neurons_used,
+         findings_summary = excluded.findings_summary,
+         nothing_found = excluded.nothing_found,
+         error = excluded.error`
+    )
+    .bind(
+      meta.id,
+      meta.prompt,
+      meta.status,
+      meta.createdAtMs,
+      meta.updatedAtMs,
+      meta.stepCount,
+      meta.neuronsUsed,
+      findings?.summary ?? null,
+      findings?.nothing_found == null ? null : findings.nothing_found ? 1 : 0,
+      meta.error ?? null
+    )
+    .run();
+}
+
 export class Investigation {
   ctx: DurableObjectState;
   env: Env;
@@ -153,6 +184,14 @@ export class Investigation {
   private async save(meta: Meta, messages: ChatMessage[]): Promise<void> {
     meta.updatedAtMs = Date.now();
     await this.ctx.storage.put({ meta, messages });
+    // Best-effort: the index is a convenience for listing/browsing, not
+    // load-bearing for the investigation itself, so a D1 hiccup here must
+    // never fail the actual save.
+    try {
+      await upsertIndex(this.env.DB, meta);
+    } catch {
+      // ignored
+    }
   }
 
   async fetch(req: Request): Promise<Response> {
@@ -162,8 +201,9 @@ export class Investigation {
       const existing = await this.loadMeta();
       if (existing) return Response.json({ meta: existing });
 
-      const { prompt } = (await req.json()) as { prompt: string };
+      const { prompt, id } = (await req.json()) as { prompt: string; id: string };
       const meta: Meta = {
+        id,
         prompt,
         status: "running",
         createdAtMs: Date.now(),

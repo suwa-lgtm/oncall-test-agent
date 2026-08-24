@@ -111,26 +111,26 @@ document.getElementById('newBtn').onclick = () => {
   promptEl.focus();
 };
 
-function loadHistory() {
-  try { return JSON.parse(localStorage.getItem('investigations') || '[]'); } catch { return []; }
-}
-function saveHistory(list) {
-  localStorage.setItem('investigations', JSON.stringify(list.slice(0, 50)));
-}
-function addToHistory(id, prompt) {
-  const list = loadHistory();
-  list.unshift({ id, prompt, at: Date.now() });
-  saveHistory(list);
+// Server-backed (D1 investigation_index), not localStorage -- visible
+// across browsers/devices, not just whoever's tab started it.
+let historyCache = [];
+async function refreshHistory() {
+  try {
+    const res = await fetch('/api/investigations?limit=50');
+    const data = await res.json();
+    historyCache = data.investigations || [];
+  } catch {
+    historyCache = [];
+  }
   renderHistory();
 }
 function renderHistory() {
-  const list = loadHistory();
   historyEl.innerHTML = '';
-  for (const item of list) {
+  for (const item of historyCache) {
     const div = document.createElement('div');
     div.className = 'hist-item' + (item.id === currentId ? ' active' : '');
     div.textContent = item.prompt;
-    div.title = item.prompt;
+    div.title = item.prompt + (item.status === 'running' ? ' (running)' : '');
     div.onclick = () => openInvestigation(item.id);
     historyEl.appendChild(div);
   }
@@ -237,13 +237,14 @@ formEl.addEventListener('submit', async (e) => {
     return;
   }
   promptEl.value = '';
-  if (!currentId) addToHistory(data.id, prompt);
+  const isNew = !currentId;
+  if (isNew) await refreshHistory();
   openInvestigation(currentId || data.id);
 });
 
-renderHistory();
-const list = loadHistory();
-if (list.length) openInvestigation(list[0].id);
+refreshHistory().then(() => {
+  if (historyCache.length) openInvestigation(historyCache[0].id);
+});
 </script>
 </body>
 </html>
